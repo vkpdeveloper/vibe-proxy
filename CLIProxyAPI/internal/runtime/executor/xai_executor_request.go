@@ -462,7 +462,8 @@ func xaiExecutionSessionID(req cliproxyexecutor.Request, opts cliproxyexecutor.O
 	}
 	if promptCacheKey := ojson.GetBytesNoCopy(req.Payload, "prompt_cache_key"); promptCacheKey.Exists() {
 		if value := strings.TrimSpace(promptCacheKey.String()); value != "" {
-			return value
+			// The ID keys long-lived websocket state; clone so it does not pin the request body.
+			return strings.Clone(value)
 		}
 	}
 	return helps.DerivedSessionUUID("xai", opts.Metadata, req.Metadata)

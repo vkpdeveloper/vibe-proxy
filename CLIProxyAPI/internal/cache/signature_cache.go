@@ -195,8 +195,9 @@ func CacheSignatureBestEffort(ctx context.Context, modelName, text, signature st
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 
+	// Callers often pass a no-copy slice of the upstream response; clone so the cache does not pin it.
 	sc.entries[textHash] = SignatureEntry{
-		Signature: signature,
+		Signature: strings.Clone(signature),
 		Timestamp: time.Now(),
 	}
 	return true
