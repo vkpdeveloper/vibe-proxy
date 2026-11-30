@@ -35,12 +35,18 @@ import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { useInterval } from '@/hooks/useInterval';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useNow } from '@/hooks/useNow';
-import { useAuthStore, useQuotaStore } from '@/stores';
+import { useAuthStore, useConfigStore, useNotificationStore, useQuotaStore } from '@/stores';
 import type { AuthFileItem } from '@/types';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
 import { ListPagination, SearchField } from '@/features/authFiles/components/ListControls';
 import { QuotaCard } from './components/QuotaCard';
 import { ProviderFilter } from '@/features/authFiles/components/ProviderFilter';
+import {
+  canPreferAccount,
+  isPreferredAccount,
+  nextAccountPriority,
+} from '@/features/authFiles/accountPreference';
+import { notifyAuthFilesChanged } from '@/features/authFiles/authFilesEvents';
 import {
   QUOTA_PAGE_SIZE,
   QUOTA_SORT_MODES,
@@ -361,6 +367,48 @@ export function QuotaPage() {
 
   const canUseActions = !disableControls && !loading && filesGeneration === sessionGeneration;
 
+  /* ---------- Use until exhausted ---------- */
+
+  const quotaDrainRouting = useConfigStore(
+    (state) => state.config?.routingStrategy === 'quota-drain'
+  );
+  const showNotification = useNotificationStore((state) => state.showNotification);
+  const [preferPending, setPreferPending] = useState(false);
+
+  // Flips the card right away, then saves. Turning it off drops the account's priority to 0.
+  const handleTogglePreferred = useCallback(
+    async (file: AuthFileItem, prefer: boolean) => {
+      if (preferPending) return;
+      const setPriority = (priority: number | undefined) =>
+        setFiles((current) =>
+          current.map((item) => (item.name === file.name ? { ...item, priority } : item))
+        );
+      let priority = 0;
+      try {
+        if (prefer) priority = nextAccountPriority(file, files);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? t(err.message) : '';
+        showNotification(t('auth_files.prefer_failed', { message }), 'error');
+        return;
+      }
+      setPreferPending(true);
+      // A list response already in flight would put the old priority back.
+      listRequestRef.current += 1;
+      setPriority(priority);
+      try {
+        await authFilesApi.patchFields(file.name, { priority });
+        notifyAuthFilesChanged();
+      } catch (err: unknown) {
+        setPriority(file.priority);
+        const message = err instanceof Error ? err.message : '';
+        showNotification(t('auth_files.prefer_failed', { message }), 'error');
+      } finally {
+        setPreferPending(false);
+      }
+    },
+    [files, preferPending, showNotification, t]
+  );
+
   /* ---------- 渲染 ---------- */
 
   const isEmpty = !loading && filteredEntries.length === 0;
@@ -513,6 +561,15 @@ export function QuotaPage() {
                     onRefresh={() => void refreshQuota(entry.file, QUOTA_ADAPTERS[entry.type])}
                     onReset={(targetId) =>
                       resetQuota(entry.file, QUOTA_ADAPTERS[entry.type], targetId)
+                    }
+                    preference={
+                      quotaDrainRouting && canPreferAccount(entry.file) && !entry.file.disabled
+                        ? {
+                            preferred: isPreferredAccount(entry.file, files),
+                            disabled: !canUseActions || preferPending,
+                            onToggle: (prefer) => void handleTogglePreferred(entry.file, prefer),
+                          }
+                        : undefined
                     }
                   />
                 ))}

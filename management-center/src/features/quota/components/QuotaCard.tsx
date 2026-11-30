@@ -9,15 +9,19 @@ import {
   ArrowReloadHorizontalIcon,
   MoreHorizontalIcon,
   RefreshIcon,
+  Route01Icon,
 } from '@hugeicons/core-free-icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Toggle } from '@/components/ui/toggle';
 import { Private } from '@/components/ui/private';
 import { useNow } from '@/hooks/useNow';
 import type {
@@ -107,6 +111,12 @@ export type QuotaCardProps = {
   onRefresh: () => void;
   /** `targetId` spends one specific reset credit. */
   onReset: (targetId?: string) => void;
+  /** Set when quota-drain routing can prefer this account ("Use until exhausted"). */
+  preference?: {
+    preferred: boolean;
+    disabled: boolean;
+    onToggle: (prefer: boolean) => void;
+  };
 };
 
 export function QuotaCard({
@@ -116,6 +126,7 @@ export function QuotaCard({
   resetting,
   onRefresh,
   onReset,
+  preference,
 }: QuotaCardProps) {
   const { t, i18n } = useTranslation();
   const now = useNow();
@@ -247,8 +258,23 @@ export function QuotaCard({
           </div>
           <span className="text-xs text-muted-foreground sm:text-[13px]">{typeLabel}</span>
         </div>
-        {showActions && (
+        {(showActions || preference) && (
           <div className="ml-auto flex items-center gap-1.5 max-sm:hidden">
+            {preference && (
+              <Toggle
+                variant="outline"
+                pressed={preference.preferred}
+                onPressedChange={preference.onToggle}
+                disabled={preference.disabled}
+              >
+                <HugeiconsIcon
+                  icon={Route01Icon}
+                  strokeWidth={1.75}
+                  className={preference.preferred ? 'text-primary' : undefined}
+                />
+                {t('auth_files.prefer_account')}
+              </Toggle>
+            )}
             {resetActions
               .filter((action) => !action.empty)
               .map((action) => (
@@ -261,17 +287,19 @@ export function QuotaCard({
                   {action.label}
                 </Button>
               ))}
-            <Hint label={t('auth_files.quota_refresh_hint')}>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={onRefresh}
-                disabled={refreshDisabled}
-                aria-label={t('auth_files.quota_refresh_single')}
-              >
-                <HugeiconsIcon icon={RefreshIcon} strokeWidth={1.75} />
-              </Button>
-            </Hint>
+            {showActions && (
+              <Hint label={t('auth_files.quota_refresh_hint')}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={onRefresh}
+                  disabled={refreshDisabled}
+                  aria-label={t('auth_files.quota_refresh_single')}
+                >
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={1.75} />
+                </Button>
+              </Hint>
+            )}
           </div>
         )}
         {/* Every phone card gets the same single menu, so headers line up across providers.
@@ -298,6 +326,19 @@ export function QuotaCard({
                 {action.label}
               </DropdownMenuItem>
             ))}
+            {preference && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuCheckboxItem
+                  checked={preference.preferred}
+                  onCheckedChange={(checked) => preference.onToggle(checked === true)}
+                  disabled={preference.disabled}
+                >
+                  <HugeiconsIcon icon={Route01Icon} strokeWidth={1.75} />
+                  {t('auth_files.prefer_account')}
+                </DropdownMenuCheckboxItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
