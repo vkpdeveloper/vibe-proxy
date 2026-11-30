@@ -200,16 +200,18 @@ func (s *Store) eventFromRecord(ctx context.Context, record coreusage.Record) Ev
 	if decision, ok := clientpolicy.FromContext(ctx); ok && decision.Managed && decision.ClientKeyID != "" {
 		clientKeyID = decision.ClientKeyID
 	}
+	// Events live for the whole process. Record labels can be sliced from request JSON, so clone
+	// them here or each kept event pins its entire request body.
 	event := Event{
 		Timestamp:       timestamp,
-		Provider:        provider,
-		Account:         safeAccountLabel(provider, record.Source, record.AuthID, record.AuthIndex),
-		AuthType:        normalizedLabel(record.AuthType, "unknown"),
-		AuthIndex:       strings.TrimSpace(record.AuthIndex),
-		Model:           model,
-		Alias:           strings.TrimSpace(record.Alias),
-		ServiceTier:     normalizedLabel(record.ServiceTier, coreusage.DefaultServiceTier),
-		ReasoningEffort: strings.TrimSpace(record.ReasoningEffort),
+		Provider:        strings.Clone(provider),
+		Account:         strings.Clone(safeAccountLabel(provider, record.Source, record.AuthID, record.AuthIndex)),
+		AuthType:        strings.Clone(normalizedLabel(record.AuthType, "unknown")),
+		AuthIndex:       strings.Clone(strings.TrimSpace(record.AuthIndex)),
+		Model:           strings.Clone(model),
+		Alias:           strings.Clone(strings.TrimSpace(record.Alias)),
+		ServiceTier:     strings.Clone(normalizedLabel(record.ServiceTier, coreusage.DefaultServiceTier)),
+		ReasoningEffort: strings.Clone(strings.TrimSpace(record.ReasoningEffort)),
 		RequestID:       requestID,
 		ClientKeyID:     clientKeyID,
 		Failed:          record.Failed,
