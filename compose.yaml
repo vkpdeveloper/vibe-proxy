@@ -22,6 +22,14 @@ services:
       - ': "$${MANAGEMENT_KEY:?MANAGEMENT_KEY is missing from secrets.env}"; exec ./CLIProxyAPI'
     expose:
       - "8317"
+    # Cap memory so a leak restarts the proxy instead of exhausting the host. GOMEMLIMIT makes Go
+    # collect harder before it reaches the cap.
+    mem_limit: 4g
+    environment:
+      GOMEMLIMIT: 3GiB
+    ports:
+      # pprof, host localhost only, for tracking down memory growth.
+      - "127.0.0.1:8316:8316"
     volumes:
       - ./data/config.yaml:/CLIProxyAPI/config.yaml
       - ./data/auths:/root/.cli-proxy-api
