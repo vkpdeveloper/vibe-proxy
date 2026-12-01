@@ -474,6 +474,8 @@
     "policy_retry_invalid": "请输入非负安全整数，或选择继承。",
     "policy_aliases_invalid": "请为每个新增或修改的行填写非空模型名称和别名。",
     "policy_rules_invalid": "请为每条修改的规则填写正整数状态码、动作和至少一个非空匹配条件。",
+    "name_label": "名称",
+    "name_placeholder": "工作、个人",
     "note_label": "备注（note）",
     "note_placeholder": "输入备注信息，例如：张三的账号",
     "note_hint": "可选，用于标记凭证用途或归属；留空则不写入。",

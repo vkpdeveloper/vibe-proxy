@@ -674,6 +674,9 @@ func syncAuthFileMetadataFields(auth *coreauth.Auth, touchedRoots map[string]str
 	if _, ok := touchedRoots["note"]; ok {
 		syncAuthFileNoteAttribute(auth)
 	}
+	if _, ok := touchedRoots[claudeauth.AccountNameKey]; ok {
+		syncAuthFileAccountName(auth)
+	}
 	if _, ok := touchedRoots["websockets"]; ok {
 		syncAuthFileWebsocketsAttribute(auth)
 	}
@@ -809,6 +812,30 @@ func syncAuthFileNoteAttribute(auth *coreauth.Auth) {
 		return
 	}
 	auth.Attributes["note"] = note
+}
+
+// syncAuthFileAccountName keeps the display label in step with a renamed credential, using the
+// same fallback the file loader applies (name, then email, then provider). A blank name is
+// dropped so the credential goes back to showing its email.
+func syncAuthFileAccountName(auth *coreauth.Auth) {
+	if auth == nil {
+		return
+	}
+	name, _ := auth.Metadata[claudeauth.AccountNameKey].(string)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		delete(auth.Metadata, claudeauth.AccountNameKey)
+	} else {
+		auth.Metadata[claudeauth.AccountNameKey] = name
+	}
+	switch {
+	case name != "":
+		auth.Label = name
+	case metadataStringValue(auth.Metadata, "email") != "":
+		auth.Label = metadataStringValue(auth.Metadata, "email")
+	default:
+		auth.Label = auth.Provider
+	}
 }
 
 func syncAuthFileWebsocketsAttribute(auth *coreauth.Auth) {

@@ -33,6 +33,7 @@ const makeEditor = (json: Record<string, unknown>, weight: string): PrefixProxyE
   useSiwcTouched: false,
   usingApi: false,
   usingApiTouched: false,
+  accountName: '',
   note: '',
   noteTouched: false,
   excludedModelsText: '',

@@ -46,6 +46,7 @@ export type AuthFileFieldsPatch = {
   using_api?: boolean;
   use_siwc?: boolean;
   note?: string;
+  account_name?: string;
   excluded_models?: string[];
   'excluded-models'?: string[];
   expired?: string;

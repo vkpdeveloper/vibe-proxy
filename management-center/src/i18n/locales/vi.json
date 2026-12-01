@@ -398,6 +398,8 @@
     "websockets_hint": "Bật truyền tải websocket của Responses API cho credential này.",
     "using_api_label": "Dùng API chính thức",
     "using_api_hint": "Dùng API xAI chính thức khi bật; dùng chat-proxy Grok CLI khi tắt.",
+    "name_label": "Tên",
+    "name_placeholder": "Công việc, Cá nhân",
     "note_label": "Ghi chú",
     "note_placeholder": "Nhập ghi chú, ví dụ: Tài khoản của John",
     "note_hint": "Tùy chọn. Dùng để mô tả mục đích hoặc chủ sở hữu của credential này; để trống nếu không cần.",

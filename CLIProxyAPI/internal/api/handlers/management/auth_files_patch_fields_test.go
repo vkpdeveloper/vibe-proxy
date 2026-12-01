@@ -1513,3 +1513,69 @@ func mustGetAuthByID(t *testing.T, manager *coreauth.Manager, id string) *coreau
 	}
 	return got
 }
+
+func TestPatchAuthFileFields_AccountNameRenamesAndClears(t *testing.T) {
+	t.Setenv("MANAGEMENT_KEY", "")
+
+	authDir := t.TempDir()
+	fileName := "claude-old.json"
+	filePath := filepath.Join(authDir, fileName)
+	store := fileauth.NewFileTokenStore()
+	store.SetBaseDir(authDir)
+	manager := coreauth.NewManager(store, nil, nil)
+	record := &coreauth.Auth{
+		ID:         fileName,
+		FileName:   fileName,
+		Provider:   "claude",
+		Label:      "me@example.com",
+		Attributes: map[string]string{"path": filePath},
+		Metadata:   map[string]any{"type": "claude", "email": "me@example.com"},
+	}
+	if _, errRegister := manager.Register(context.Background(), record); errRegister != nil {
+		t.Fatalf("failed to register auth record: %v", errRegister)
+	}
+	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, manager)
+
+	patch := func(body string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		req := httptest.NewRequest(http.MethodPatch, "/v0/management/auth-files/fields", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		ctx.Request = req
+		h.PatchAuthFileFields(ctx)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+		}
+	}
+	readFile := func() map[string]any {
+		t.Helper()
+		raw, errRead := os.ReadFile(filePath)
+		if errRead != nil {
+			t.Fatalf("read auth file: %v", errRead)
+		}
+		var data map[string]any
+		if errUnmarshal := json.Unmarshal(raw, &data); errUnmarshal != nil {
+			t.Fatalf("unmarshal auth file: %v", errUnmarshal)
+		}
+		return data
+	}
+
+	patch(`{"name":"claude-old.json","account_name":"  Work  "}`)
+	updated, _ := manager.GetByID(fileName)
+	if updated.Label != "Work" {
+		t.Fatalf("label = %q, want Work", updated.Label)
+	}
+	if got := readFile()["account_name"]; got != "Work" {
+		t.Fatalf("file account_name = %#v, want Work", got)
+	}
+
+	patch(`{"name":"claude-old.json","account_name":""}`)
+	updated, _ = manager.GetByID(fileName)
+	if updated.Label != "me@example.com" {
+		t.Fatalf("label after clear = %q, want email", updated.Label)
+	}
+	if _, present := readFile()["account_name"]; present {
+		t.Fatal("cleared account_name still stored in file")
+	}
+}

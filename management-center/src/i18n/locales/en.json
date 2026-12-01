@@ -476,6 +476,8 @@
     "policy_retry_invalid": "Enter a non-negative safe integer, or select Inherit.",
     "policy_aliases_invalid": "Enter a non-empty model name and alias for each new or edited row.",
     "policy_rules_invalid": "Complete each edited rule with a positive status, an action and at least one non-empty match condition.",
+    "name_label": "Name",
+    "name_placeholder": "Work, Personal",
     "note_label": "Note",
     "note_placeholder": "Enter a note, e.g.: John's account",
     "note_hint": "Optional. What this credential is for, or who owns it.",

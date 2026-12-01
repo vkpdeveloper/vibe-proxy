@@ -184,7 +184,7 @@ export function AuthFileDetailsSheet(props: AuthFileDetailsSheetProps) {
       <SheetContent
         side="right"
         className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-md"
-        // Desktop starts in the note field (autoFocus, once the file has loaded) rather than on
+        // Desktop starts in the name field (autoFocus, once the file has loaded) rather than on
         // the title's reveal button. Phones keep the default so the keyboard stays down.
         onOpenAutoFocus={(event) => {
           if (phone) return;
@@ -291,11 +291,22 @@ export function AuthFileDetailsSheet(props: AuthFileDetailsSheetProps) {
                       </div>
                     )}
                     <Field>
+                      <FieldLabel htmlFor="auth-file-name">{t('auth_files.name_label')}</FieldLabel>
+                      <Input
+                        id="auth-file-name"
+                        className="sm:h-9"
+                        autoFocus={!phone}
+                        value={editor.accountName}
+                        placeholder={t('auth_files.name_placeholder')}
+                        disabled={fieldDisabled}
+                        onChange={(e) => onChange('accountName', e.target.value)}
+                      />
+                    </Field>
+                    <Field>
                       <FieldLabel htmlFor="auth-file-note">{t('auth_files.note_label')}</FieldLabel>
                       <Input
                         id="auth-file-note"
                         className="sm:h-9"
-                        autoFocus={!phone}
                         value={editor.note}
                         placeholder={t('auth_files.note_placeholder')}
                         disabled={fieldDisabled}
