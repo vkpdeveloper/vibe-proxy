@@ -83,7 +83,8 @@ type modelScheduler struct {
 	priorityOrder   []int
 	readyByPriority map[int]*readyBucket
 	blocked         cooldownQueue
-	quotaPin        *quotaDrainPin
+	// quotaPins is the provider's persistent pin map, keyed by quotaPinScope.pinKey(modelKey).
+	quotaPins map[string]*quotaDrainPin
 }
 
 // scheduledAuth stores the runtime scheduling state for a single auth inside a model shard.
@@ -537,7 +538,8 @@ func (s *authScheduler) pickSingleWithStrategy(ctx context.Context, provider, mo
 		route := namespace + ":" + canonicalModelLookupKey(weightedSelectorStateModel(ctx, model))
 		return s.pickWeightedPoolLocked(route, priority, transportClass, entries, accountingPredicate, pinnedAuthID, nonWebsocketOnly)
 	}
-	if picked := shard.pickReadyLocked(preferWebsocket, strategy, predicate); picked != nil {
+	pinScope := newQuotaPinScope(eligibility.clientAuths, providerKey)
+	if picked := shard.pickReadyLocked(preferWebsocket, strategy, predicate, pinScope); picked != nil {
 		return picked, nil
 	}
 	if strategy == schedulerStrategyQuotaDrain {
@@ -603,7 +605,7 @@ func (s *authScheduler) pickMixedWithStrategy(ctx context.Context, providers []s
 		}
 		shard := providerState.ensureModelLocked(modelKey, time.Now())
 		predicate := scheduledAuthPredicate(eligibility, tried, pinnedAuthID, strategy == schedulerStrategyWeightedRoundRobin)
-		if picked := shard.pickReadyLocked(false, strategy, predicate); picked != nil {
+		if picked := shard.pickReadyLocked(false, strategy, predicate, newQuotaPinScope(eligibility.clientAuths, providerKey)); picked != nil {
 			return picked, providerKey, nil
 		}
 		if strategy == schedulerStrategyQuotaDrain {
@@ -664,7 +666,7 @@ func (s *authScheduler) pickMixedWithStrategy(ctx context.Context, providers []s
 			if shard == nil {
 				continue
 			}
-			picked := shard.pickReadyAtPriorityLocked(false, bestPriority, strategy, predicate)
+			picked := shard.pickReadyAtPriorityLocked(false, bestPriority, strategy, predicate, newQuotaPinScope(eligibility.clientAuths, providerKey))
 			if picked != nil {
 				return picked, providerKey, nil
 			}
@@ -753,7 +755,7 @@ func (s *authScheduler) pickMixedWithStrategy(ctx context.Context, providers []s
 		if strategy == schedulerStrategyQuotaDrain {
 			credentialStrategy = schedulerStrategyQuotaDrain
 		}
-		picked := shard.pickReadyAtPriorityLocked(false, bestPriority, credentialStrategy, predicate)
+		picked := shard.pickReadyAtPriorityLocked(false, bestPriority, credentialStrategy, predicate, newQuotaPinScope(eligibility.clientAuths, providerKey))
 		if picked == nil {
 			continue
 		}
@@ -1383,11 +1385,14 @@ func (p *providerScheduler) ensureModelLocked(modelKey string, now time.Time) *m
 		shard.promoteExpiredLocked(now)
 		return shard
 	}
+	if p.quotaPins == nil {
+		p.quotaPins = make(map[string]*quotaDrainPin)
+	}
 	shard := &modelScheduler{
 		modelKey:        modelKey,
 		entries:         make(map[string]*scheduledAuth),
 		readyByPriority: make(map[int]*readyBucket),
-		quotaPin:        p.quotaPinLocked(modelKey),
+		quotaPins:       p.quotaPins,
 	}
 	for _, meta := range p.auths {
 		if meta == nil || !meta.supportsModel(modelKey) {
@@ -1399,15 +1404,16 @@ func (p *providerScheduler) ensureModelLocked(modelKey string, now time.Time) *m
 	return shard
 }
 
-// quotaPinLocked returns the provider's persistent quota-drain pin for modelKey.
-func (p *providerScheduler) quotaPinLocked(modelKey string) *quotaDrainPin {
-	if p.quotaPins == nil {
-		p.quotaPins = make(map[string]*quotaDrainPin)
+// quotaPinLocked returns this model's persistent quota-drain pin for scope.
+func (m *modelScheduler) quotaPinLocked(scope quotaPinScope) *quotaDrainPin {
+	if m.quotaPins == nil {
+		m.quotaPins = make(map[string]*quotaDrainPin)
 	}
-	pin := p.quotaPins[modelKey]
+	key := scope.pinKey(m.modelKey)
+	pin := m.quotaPins[key]
 	if pin == nil {
 		pin = &quotaDrainPin{}
-		p.quotaPins[modelKey] = pin
+		m.quotaPins[key] = pin
 	}
 	return pin
 }
@@ -1547,7 +1553,7 @@ func (m *modelScheduler) promoteExpiredLocked(now time.Time) {
 }
 
 // pickReadyLocked selects the next ready auth from the highest available priority bucket.
-func (m *modelScheduler) pickReadyLocked(preferWebsocket bool, strategy schedulerStrategy, predicate func(*scheduledAuth) bool) *Auth {
+func (m *modelScheduler) pickReadyLocked(preferWebsocket bool, strategy schedulerStrategy, predicate func(*scheduledAuth) bool, pinScope quotaPinScope) *Auth {
 	if m == nil {
 		return nil
 	}
@@ -1556,7 +1562,7 @@ func (m *modelScheduler) pickReadyLocked(preferWebsocket bool, strategy schedule
 	if !okPriority {
 		return nil
 	}
-	return m.pickReadyAtPriorityLocked(preferWebsocket, priorityReady, strategy, predicate)
+	return m.pickReadyAtPriorityLocked(preferWebsocket, priorityReady, strategy, predicate, pinScope)
 }
 
 func (m *modelScheduler) highestSelectablePriorityLocked(preferWebsocket bool, strategy schedulerStrategy, predicate func(*scheduledAuth) bool) (int, bool) {
@@ -1616,7 +1622,7 @@ func (m *modelScheduler) highestReadyPriorityLocked(preferWebsocket bool, predic
 
 // pickReadyAtPriorityLocked selects the next ready auth from a specific priority bucket.
 // The caller must ensure expired entries are already promoted when needed.
-func (m *modelScheduler) pickReadyAtPriorityLocked(preferWebsocket bool, priority int, strategy schedulerStrategy, predicate func(*scheduledAuth) bool) *Auth {
+func (m *modelScheduler) pickReadyAtPriorityLocked(preferWebsocket bool, priority int, strategy schedulerStrategy, predicate func(*scheduledAuth) bool, pinScope quotaPinScope) *Auth {
 	if m == nil {
 		return nil
 	}
@@ -1634,7 +1640,7 @@ func (m *modelScheduler) pickReadyAtPriorityLocked(preferWebsocket bool, priorit
 	case schedulerStrategyFillFirst:
 		picked = view.pickFirst(predicate)
 	case schedulerStrategyQuotaDrain:
-		picked = view.pickQuotaDrain(m.modelKey, predicate, m.quotaPin)
+		picked = view.pickQuotaDrain(m.modelKey, predicate, m.quotaPinLocked(pinScope), pinScope)
 	case schedulerStrategyWeightedRoundRobin:
 		picked = view.pickWeighted(predicate)
 	default:
@@ -2113,7 +2119,10 @@ func pickSmoothWeightedScheduled(entries []*scheduledAuth, current map[string]in
 	return picked
 }
 
-func (v *readyView) pickQuotaDrain(model string, predicate func(*scheduledAuth) bool, pin *quotaDrainPin) *scheduledAuth {
+// pickQuotaDrain ranks the view's accounts within scope. Accounts outside scope are left out
+// of the pin's pool entirely, while the predicate's request-specific exclusions (tried
+// accounts, for example) stay in the pool as not allowed, so they never move the pin.
+func (v *readyView) pickQuotaDrain(model string, predicate func(*scheduledAuth) bool, pin *quotaDrainPin, scope quotaPinScope) *scheduledAuth {
 	if len(v.flat) == 0 {
 		return nil
 	}
@@ -2123,7 +2132,7 @@ func (v *readyView) pickQuotaDrain(model string, predicate func(*scheduledAuth) 
 	start := scheduledSuccessorIndex(v.flat, v.lastPicked)
 	for offset := 0; offset < len(v.flat); offset++ {
 		entry := v.flat[(start+offset)%len(v.flat)]
-		if entry == nil || entry.auth == nil {
+		if entry == nil || entry.auth == nil || !scope.includes(entry.auth.ID) {
 			continue
 		}
 		rank := quotaCapacityRank(entry.auth, model, now)

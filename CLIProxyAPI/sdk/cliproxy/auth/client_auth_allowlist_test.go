@@ -58,3 +58,92 @@ func TestSchedulerQuotaDrain_ClientKeyDrainsOnlyAllowedAuths(t *testing.T) {
 		t.Fatalf("codex pick = %q, want codex.json (no codex selection)", got)
 	}
 }
+
+// limitedKeyPinFixture returns two accounts a key may use plus a third that outranks
+// both, so the shared (unrestricted) pin lands outside the key's selection.
+func limitedKeyPinFixture(now time.Time) (social, kuru, other *Auth, limited context.Context) {
+	social, kuru = quotaPinTestAccounts(now)
+	other = &Auth{ID: "other", Provider: "claude", Capacity: quotaPinTestWindows(now, 100, time.Time{}, 80, now.Add(20*time.Hour))}
+	limited = clientpolicy.WithDecision(context.Background(), clientpolicy.Decision{
+		Managed:      true,
+		AllowedAuths: map[string][]string{"claude": {"kuru", "social"}},
+	})
+	return social, kuru, other, limited
+}
+
+// A limited key keeps its own pin: it stays on one of its accounts until that account's
+// window is exhausted, and its picks never move the pin other keys share.
+func TestSchedulerQuotaDrain_LimitedKeyKeepsItsOwnPin(t *testing.T) {
+	now := time.Now()
+	social, kuru, other, limited := limitedKeyPinFixture(now)
+	scheduler := newSchedulerForTest(&QuotaDrainSelector{}, social, kuru, other)
+	pick := func(ctx context.Context) string {
+		t.Helper()
+		got, err := scheduler.pickSingle(ctx, "claude", "", cliproxyexecutor.Options{}, nil)
+		if err != nil {
+			t.Fatalf("pickSingle() error = %v", err)
+		}
+		return got.ID
+	}
+	unrestricted := context.Background()
+
+	if got := pick(unrestricted); got != "other" {
+		t.Fatalf("unrestricted pick = %q, want other", got)
+	}
+	if got := pick(limited); got != "kuru" {
+		t.Fatalf("limited pick = %q, want kuru", got)
+	}
+
+	// Heavy use drops kuru below social's urgency; the limited key's pin holds.
+	kuru.Capacity = quotaPinTestWindows(now, 5, now.Add(4*time.Hour), 10, now.Add(34*time.Hour))
+	scheduler.upsertAuth(kuru)
+	if got := pick(limited); got != "kuru" {
+		t.Fatalf("limited pick with drained kuru = %q, want pinned kuru", got)
+	}
+	if got := pick(unrestricted); got != "other" {
+		t.Fatalf("unrestricted pick after limited picks = %q, want other", got)
+	}
+
+	// Kuru's 5h window is exhausted: the limited key moves to its other account.
+	kuru.Capacity = quotaPinTestWindows(now, 0, now.Add(2*time.Hour), 10, now.Add(34*time.Hour))
+	scheduler.upsertAuth(kuru)
+	if got := pick(limited); got != "social" {
+		t.Fatalf("limited pick with exhausted kuru = %q, want social", got)
+	}
+	if got := pick(limited); got != "social" {
+		t.Fatalf("repeat limited pick = %q, want social", got)
+	}
+}
+
+// The legacy selector path receives already-filtered candidates; a limited key must not
+// reset the pin other keys share, and must keep its own.
+func TestQuotaDrainSelector_LimitedKeyKeepsItsOwnPin(t *testing.T) {
+	now := time.Now()
+	social, kuru, other, limited := limitedKeyPinFixture(now)
+	selector := &QuotaDrainSelector{}
+	pick := func(ctx context.Context, auths ...*Auth) string {
+		t.Helper()
+		got, err := selector.Pick(ctx, "claude", "", cliproxyexecutor.Options{}, auths)
+		if err != nil {
+			t.Fatalf("Pick() error = %v", err)
+		}
+		return got.ID
+	}
+	unrestricted := context.Background()
+
+	if got := pick(unrestricted, social, kuru, other); got != "other" {
+		t.Fatalf("unrestricted pick = %q, want other", got)
+	}
+	// Heavy use drops other below the rest; only its pin keeps unrestricted traffic there.
+	other.Capacity = quotaPinTestWindows(now, 5, now.Add(4*time.Hour), 10, now.Add(20*time.Hour))
+	if got := pick(limited, social, kuru); got != "kuru" {
+		t.Fatalf("limited pick = %q, want kuru", got)
+	}
+	kuru.Capacity = quotaPinTestWindows(now, 5, now.Add(4*time.Hour), 10, now.Add(34*time.Hour))
+	if got := pick(limited, social, kuru); got != "kuru" {
+		t.Fatalf("limited pick with drained kuru = %q, want pinned kuru", got)
+	}
+	if got := pick(unrestricted, social, kuru, other); got != "other" {
+		t.Fatalf("unrestricted pick after limited picks = %q, want pinned other", got)
+	}
+}

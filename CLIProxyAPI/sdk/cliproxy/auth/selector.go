@@ -18,6 +18,7 @@ import (
 	"github.com/MoeForge/moego/regexp"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/clientpolicy"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/credentialweight"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
@@ -1280,7 +1281,8 @@ func (s *QuotaDrainSelector) Pick(ctx context.Context, provider, model string, o
 			continue
 		}
 		available = preferCodexWebsocketAuths(ctx, provider, available)
-		if selected := s.pickWithinProvider(provider, model, available, now); selected != nil {
+		scope := newQuotaPinScope(clientpolicy.AllowedAuths(ctx), provider)
+		if selected := s.pickWithinProvider(provider, model, available, now, scope); selected != nil {
 			return selected, nil
 		}
 	}
@@ -1320,20 +1322,26 @@ func (s *QuotaDrainSelector) pickMixedProvider(ctx context.Context, model string
 	for offset := 0; offset < len(providers); offset++ {
 		providerKey := providers[(start+offset)%len(providers)]
 		candidates := preferCodexWebsocketAuths(ctx, providerKey, groups[providerKey])
-		if selected := s.pickWithinProvider(providerKey, model, candidates, now); selected != nil {
+		scope := newQuotaPinScope(clientpolicy.AllowedAuths(ctx), providerKey)
+		if selected := s.pickWithinProvider(providerKey, model, candidates, now, scope); selected != nil {
 			return selected
 		}
 	}
 	return nil
 }
 
-func (s *QuotaDrainSelector) pickWithinProvider(provider, model string, auths []*Auth, now time.Time) *Auth {
+// pickWithinProvider drains auths in quota order. A limited client key's scope gives it a
+// separate pin over just its accounts, so its narrower pool never resets the shared pin.
+func (s *QuotaDrainSelector) pickWithinProvider(provider, model string, auths []*Auth, now time.Time, scope quotaPinScope) *Auth {
 	if len(auths) == 0 {
 		return nil
 	}
 	sorted := make([]*Auth, 0, len(auths))
 	candidates := make([]quotaPinCandidate, 0, len(auths))
 	for _, auth := range auths {
+		if !scope.includes(auth.ID) {
+			continue
+		}
 		rank := quotaCapacityRank(auth, model, now)
 		if rank.known && rank.exhausted {
 			continue
@@ -1350,7 +1358,7 @@ func (s *QuotaDrainSelector) pickWithinProvider(provider, model string, auths []
 	}
 	sort.SliceStable(byID, func(i, j int) bool { return candidates[byID[i]].id < candidates[byID[j]].id })
 
-	key := strings.ToLower(strings.TrimSpace(provider)) + ":" + canonicalModelKey(model)
+	key := scope.pinKey(strings.ToLower(strings.TrimSpace(provider)) + ":" + canonicalModelKey(model))
 	offset := s.nextCursorIndex(key, len(byID))
 	order := append(append(make([]int, 0, len(byID)), byID[offset:]...), byID[:offset]...)
 

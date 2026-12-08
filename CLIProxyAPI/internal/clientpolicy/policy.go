@@ -311,7 +311,8 @@ func normalizeList(values []string) []string {
 	return out
 }
 
-// normalizeAuths lowercases provider keys and drops providers left without credential IDs.
+// normalizeAuths lowercases provider keys, sorts and de-duplicates credential IDs, and drops
+// providers left without any. Sorted IDs let equal selections share one quota-drain pin.
 // The returned map is shared read-only by every Decision built from this snapshot.
 func normalizeAuths(auths map[string][]string) map[string][]string {
 	if len(auths) == 0 {
@@ -328,6 +329,9 @@ func normalizeAuths(auths map[string][]string) map[string][]string {
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	for _, ids := range out {
+		slices.Sort(ids)
 	}
 	return out
 }

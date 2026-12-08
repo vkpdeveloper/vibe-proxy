@@ -1,6 +1,10 @@
 package auth
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // budgetRolloverTolerance ignores small jitter in reported reset times; only a
 // real rollover (a new weekly window) invalidates a pin.
@@ -104,4 +108,35 @@ func bestQuotaCandidate(candidates []quotaPinCandidate, order []int, allowedOnly
 		}
 	}
 	return best
+}
+
+// quotaPinScope narrows quota-drain pinning to the accounts a client API key may use. A
+// limited key gets its own pin over just those accounts, so it drains them one at a time
+// and never moves the pin that unrestricted traffic shares. The zero value is that shared
+// pin over every account.
+type quotaPinScope struct {
+	key string   // pin key suffix; empty for the shared pin
+	ids []string // allowed credential IDs; nil means every credential
+}
+
+// newQuotaPinScope returns the scope for provider from a client key's allowlist, whose ID
+// lists are sorted so equal selections share one pin.
+func newQuotaPinScope(clientAuths map[string][]string, provider string) quotaPinScope {
+	ids := clientAuths[strings.ToLower(strings.TrimSpace(provider))]
+	if len(ids) == 0 {
+		return quotaPinScope{}
+	}
+	return quotaPinScope{key: strings.Join(ids, "\n"), ids: ids}
+}
+
+func (s quotaPinScope) includes(authID string) bool {
+	return s.ids == nil || slices.Contains(s.ids, authID)
+}
+
+// pinKey appends the scope to a shared pin key.
+func (s quotaPinScope) pinKey(base string) string {
+	if s.key == "" {
+		return base
+	}
+	return base + "\x00" + s.key
 }
