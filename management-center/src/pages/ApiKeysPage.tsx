@@ -742,11 +742,11 @@ export function ApiKeysPage() {
                                       row.missing && 'font-mono text-muted-foreground'
                                     )}
                                   >
-                                    <Private>{row.primary}</Private>
+                                    {row.primary}
                                   </span>
                                   {row.secondary && (
                                     <span className="max-w-[45%] truncate text-xs text-faint max-sm:hidden">
-                                      <Private>{row.secondary}</Private>
+                                      {row.secondary}
                                     </span>
                                   )}
                                 </label>
