@@ -76,7 +76,9 @@ import { formatUsd, spendToday } from '@/features/dashboard/components/spend';
 import { useAction } from '@/hooks/use-action';
 import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import {
+  authFilesApi,
   clientApiKeysApi,
+  type AllowedAuths,
   type ClientApiKey,
   type ClientApiKeyInput,
   type ClientApiKeyOptions,
@@ -87,6 +89,8 @@ import {
   getTypeLabel,
   normalizeProviderKey,
 } from '@/features/authFiles/constants';
+import { deriveAuthFileIdentity } from '@/features/authFiles/identity';
+import type { AuthFileItem } from '@/types';
 import { formatCompactNumber } from '@/utils/format';
 import { namedModels } from '@/utils/modelNames';
 
@@ -120,6 +124,7 @@ function newKeyInput(provider = ''): ClientApiKeyInput {
     name: '',
     allowed_providers: provider ? [provider] : [],
     allowed_models: [],
+    allowed_auths: {},
     daily_limit_usd: 0,
     daily_request_limit: 0,
     daily_token_limit: 0,
@@ -133,6 +138,7 @@ function inputFromKey(key: ClientApiKey, options: ClientApiKeyOptions): ClientAp
     name: key.managed ? key.name : '',
     allowed_providers: key.allowed_providers.length > 0 ? key.allowed_providers : options.providers,
     allowed_models: key.allowed_models,
+    allowed_auths: key.allowed_auths,
     daily_limit_usd: key.daily_limit_usd,
     daily_request_limit: key.daily_request_limit,
     daily_token_limit: key.daily_token_limit,
@@ -140,6 +146,13 @@ function inputFromKey(key: ClientApiKey, options: ClientApiKeyOptions): ClientAp
     disabled: key.disabled,
   };
 }
+
+const providerKey = (provider: string) => provider.trim().toLowerCase();
+const countAuths = (auths: AllowedAuths) =>
+  Object.values(auths).reduce((total, ids) => total + ids.length, 0);
+
+type AccountRow = { id: string; primary: string; secondary: string | null; missing: boolean };
+type AccountGroup = { provider: string; rows: AccountRow[]; selected: string[] };
 
 /** Rotate and delete both ask first; this holds which one and for which key. */
 type PendingConfirm = { kind: 'rotate' | 'delete'; key: ClientApiKey };
@@ -151,6 +164,7 @@ export function ApiKeysPage() {
   const { showNotification } = useNotificationStore();
   const [keys, setKeys] = useState<ClientApiKey[]>([]);
   const [options, setOptions] = useState<ClientApiKeyOptions>(emptyOptions);
+  const [accounts, setAccounts] = useState<AuthFileItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -170,7 +184,12 @@ export function ApiKeysPage() {
     setLoading(true);
     setError('');
     try {
-      const response = await clientApiKeysApi.list();
+      // The key list still loads if credentials can't; the account picker just stays empty.
+      const [response, credentials] = await Promise.all([
+        clientApiKeysApi.list(),
+        authFilesApi.list().catch(() => null),
+      ]);
+      setAccounts(credentials?.files ?? []);
       setKeys(Array.isArray(response.keys) ? response.keys : []);
       setOptions({
         providers: Array.isArray(response.options?.providers) ? response.options.providers : [],
@@ -199,6 +218,36 @@ export function ApiKeysPage() {
     );
   }, [form.allowed_providers, modelSearch, options.models]);
 
+  // One group per chosen provider that has accounts. Selected IDs whose file is gone stay
+  // listed so they can be unticked; dropping them silently would widen the key's access.
+  const accountGroups = useMemo<AccountGroup[]>(
+    () =>
+      form.allowed_providers.flatMap((provider) => {
+        const key = providerKey(provider);
+        const selected = form.allowed_auths[key] ?? [];
+        const rows: AccountRow[] = accounts
+          .filter((file) => providerKey(String(file.provider ?? file.type ?? '')) === key)
+          .map((file) => {
+            const identity = deriveAuthFileIdentity(file);
+            return {
+              id: file.id || file.name,
+              primary: identity.primary,
+              secondary: identity.secondary,
+              missing: false,
+            };
+          })
+          .sort((a, b) => a.primary.localeCompare(b.primary));
+        for (const id of selected) {
+          if (!rows.some((row) => row.id === id)) {
+            rows.push({ id, primary: id, secondary: 'Removed', missing: true });
+          }
+        }
+        return rows.length > 0 ? [{ provider, rows, selected }] : [];
+      }),
+    [accounts, form.allowed_auths, form.allowed_providers]
+  );
+  const selectedAccounts = countAuths(form.allowed_auths);
+
   const activeKeys = keys.filter((key) => !key.disabled).length;
   const blockedKeys = keys.filter((key) => key.blocked).length;
 
@@ -221,11 +270,29 @@ export function ApiKeysPage() {
         .filter((model) => model.providers.some((item) => providers.includes(item)))
         .map((model) => model.id)
     );
+    const kept = new Set(providers.map(providerKey));
     setForm((current) => ({
       ...current,
       allowed_providers: providers,
       allowed_models: current.allowed_models.filter((model) => validModels.has(model)),
+      allowed_auths: Object.fromEntries(
+        Object.entries(current.allowed_auths).filter(([provider]) => kept.has(provider))
+      ),
     }));
+  };
+
+  const toggleAccount = (provider: string, id: string, selected: boolean) => {
+    setForm((current) => {
+      const key = providerKey(provider);
+      const ids = current.allowed_auths[key] ?? [];
+      const allowedAuths = {
+        ...current.allowed_auths,
+        [key]: selected ? [...ids, id] : ids.filter((item) => item !== id),
+      };
+      // An empty selection means "all accounts", so drop the provider instead of sending [].
+      if (allowedAuths[key].length === 0) delete allowedAuths[key];
+      return { ...current, allowed_auths: allowedAuths };
+    });
   };
 
   const toggleModel = (model: string, selected: boolean) => {
@@ -400,6 +467,7 @@ export function ApiKeysPage() {
                     `${formatCompactNumber(key.requests_per_minute)} rpm`,
                 ].filter(Boolean);
                 const unused = key.today_requests === 0;
+                const accountCount = countAuths(key.allowed_auths);
                 return (
                   <Item
                     key={key.id}
@@ -462,6 +530,8 @@ export function ApiKeysPage() {
                           {key.allowed_models.length
                             ? `${key.allowed_models.length} model${key.allowed_models.length === 1 ? '' : 's'}`
                             : 'All models'}
+                          {accountCount > 0 &&
+                            `, ${accountCount} account${accountCount === 1 ? '' : 's'}`}
                           {/* Phone leaves the request and token limits to the edit dialog. */}
                           {limits.length > 0 && (
                             <span className="max-sm:hidden">, {limits.join(', ')}</span>
@@ -623,6 +693,71 @@ export function ApiKeysPage() {
                     })}
                   </ToggleGroup>
                 </FieldSet>
+
+                {accountGroups.length > 0 && (
+                  <FieldSet className="gap-2">
+                    <FieldLegend
+                      variant="label"
+                      className="flex w-full items-center justify-between gap-3"
+                    >
+                      Accounts
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {selectedAccounts
+                          ? `${selectedAccounts} selected`
+                          : 'None selected allows all'}
+                      </span>
+                    </FieldLegend>
+                    {/* relative keeps the absolutely positioned checkbox inputs inside the list. */}
+                    <div className="relative max-h-[clamp(6rem,calc(100dvh-40rem),14rem)] overflow-y-auto rounded-lg border max-sm:max-h-none max-sm:overflow-visible">
+                      {accountGroups.map((group) => {
+                        const icon = providerIcon(group.provider);
+                        return (
+                          <div key={group.provider} className="border-b last:border-b-0">
+                            <div className="flex items-center gap-1.5 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+                              {icon && <img src={icon} alt="" className="size-3.5 rounded-sm" />}
+                              <span className="font-medium text-foreground">
+                                {providerLabel(group.provider)}
+                              </span>
+                              <span className="ml-auto">
+                                {group.selected.length
+                                  ? `${group.selected.length} of ${group.rows.length}`
+                                  : 'All accounts'}
+                              </span>
+                            </div>
+                            <div className="divide-y">
+                              {group.rows.map((row) => (
+                                <label
+                                  key={row.id}
+                                  className="flex cursor-pointer items-center gap-3 px-3 py-2 transition-colors duration-150 hover:bg-muted/50 max-sm:min-h-11"
+                                >
+                                  <Checkbox
+                                    checked={group.selected.includes(row.id)}
+                                    onCheckedChange={(value) =>
+                                      toggleAccount(group.provider, row.id, value === true)
+                                    }
+                                  />
+                                  <span
+                                    className={cn(
+                                      'min-w-0 flex-1 truncate text-[13px]',
+                                      row.missing && 'font-mono text-muted-foreground'
+                                    )}
+                                  >
+                                    <Private>{row.primary}</Private>
+                                  </span>
+                                  {row.secondary && (
+                                    <span className="max-w-[45%] truncate text-xs text-faint max-sm:hidden">
+                                      <Private>{row.secondary}</Private>
+                                    </span>
+                                  )}
+                                </label>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </FieldSet>
+                )}
 
                 <FieldSet className="gap-2">
                   <FieldLegend

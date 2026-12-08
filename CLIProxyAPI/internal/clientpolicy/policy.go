@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +40,7 @@ type Decision struct {
 	Name              string
 	AllowedProviders  []string
 	AllowedModels     []string
+	AllowedAuths      map[string][]string
 	DailyLimitUSD     float64
 	DailyRequestLimit int64
 	DailyTokenLimit   int64
@@ -85,6 +87,7 @@ func (m *Manager) Update(keys []string, policies []config.ClientAPIKeyPolicy) {
 		policy.Name = strings.TrimSpace(policy.Name)
 		policy.AllowedProviders = normalizeList(policy.AllowedProviders)
 		policy.AllowedModels = normalizeList(policy.AllowedModels)
+		policy.AllowedAuths = normalizeAuths(policy.AllowedAuths)
 		if policy.DailyLimitUSD < 0 {
 			policy.DailyLimitUSD = 0
 		}
@@ -135,6 +138,7 @@ func (m *Manager) Evaluate(apiKey string, now time.Time) Decision {
 		Name:              policy.Name,
 		AllowedProviders:  append([]string(nil), policy.AllowedProviders...),
 		AllowedModels:     append([]string(nil), policy.AllowedModels...),
+		AllowedAuths:      policy.AllowedAuths,
 		DailyLimitUSD:     policy.DailyLimitUSD,
 		DailyRequestLimit: policy.DailyRequestLimit,
 		DailyTokenLimit:   policy.DailyTokenLimit,
@@ -249,6 +253,17 @@ func ModelAllowed(ctx context.Context, model string, providers []string) bool {
 	return false
 }
 
+// AllowedAuths returns the request client key's credential allowlist, keyed by lowercase
+// provider. A provider with an entry may only use the listed credential IDs; providers
+// without one keep every credential. Callers must not mutate the result.
+func AllowedAuths(ctx context.Context) map[string][]string {
+	decision, ok := FromContext(ctx)
+	if !ok || !decision.Managed {
+		return nil
+	}
+	return decision.AllowedAuths
+}
+
 func ClientKeyID(apiKey string) string {
 	if apiKey = strings.TrimSpace(apiKey); apiKey == "" {
 		return ""
@@ -292,6 +307,27 @@ func normalizeList(values []string) []string {
 	out := make([]string, 0, len(keys))
 	for _, key := range keys {
 		out = append(out, seen[key])
+	}
+	return out
+}
+
+// normalizeAuths lowercases provider keys and drops providers left without credential IDs.
+// The returned map is shared read-only by every Decision built from this snapshot.
+func normalizeAuths(auths map[string][]string) map[string][]string {
+	if len(auths) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(auths))
+	for provider, ids := range auths {
+		provider = canonical(provider)
+		for _, id := range ids {
+			if id = strings.TrimSpace(id); provider != "" && id != "" && !slices.Contains(out[provider], id) {
+				out[provider] = append(out[provider], id)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

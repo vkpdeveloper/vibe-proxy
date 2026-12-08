@@ -119,3 +119,33 @@ func clientKeyIDFromResponse(t *testing.T, raw []byte) string {
 	}
 	return response.ID
 }
+
+func TestClientAPIKeyAllowedAuthsKeepOnlyAllowedProviders(t *testing.T) {
+	h, router := newClientAPIKeyTestHandler(t)
+	body := `{"name":"Kiran","allowed_providers":["claude","codex"],"allowed_auths":{"Claude":["b.json","a.json","a.json"],"gemini":["g.json"],"codex":[]}}`
+	create := httptest.NewRecorder()
+	router.ServeHTTP(create, httptest.NewRequest(http.MethodPost, "/keys", strings.NewReader(body)))
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", create.Code, create.Body.String())
+	}
+	got := h.cfg.ClientAPIKeyPolicies[0].AllowedAuths
+	if len(got) != 1 || strings.Join(got["claude"], ",") != "a.json,b.json" {
+		t.Fatalf("allowed auths = %#v, want only claude: a.json,b.json", got)
+	}
+	var created struct {
+		Key clientAPIKeyView `json:"key"`
+	}
+	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(created.Key.AllowedAuths["claude"], ",") != "a.json,b.json" {
+		t.Fatalf("view allowed auths = %#v", created.Key.AllowedAuths)
+	}
+	reloaded, err := config.LoadConfig(h.configFilePath)
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if strings.Join(reloaded.ClientAPIKeyPolicies[0].AllowedAuths["claude"], ",") != "a.json,b.json" {
+		t.Fatalf("reloaded allowed auths = %#v", reloaded.ClientAPIKeyPolicies[0].AllowedAuths)
+	}
+}

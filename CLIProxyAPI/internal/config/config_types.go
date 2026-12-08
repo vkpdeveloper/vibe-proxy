@@ -631,16 +631,19 @@ type QuotaDrainRoutingConfig struct {
 
 // ClientAPIKeyPolicy controls access and usage limits for one client-facing API key.
 type ClientAPIKeyPolicy struct {
-	ID                string   `yaml:"id,omitempty" json:"id,omitempty"`
-	APIKey            string   `yaml:"api-key" json:"api-key"`
-	Name              string   `yaml:"name,omitempty" json:"name,omitempty"`
-	AllowedProviders  []string `yaml:"allowed-providers,omitempty" json:"allowed-providers,omitempty"`
-	AllowedModels     []string `yaml:"allowed-models,omitempty" json:"allowed-models,omitempty"`
-	DailyLimitUSD     float64  `yaml:"daily-limit-usd,omitempty" json:"daily-limit-usd,omitempty"`
-	DailyRequestLimit int64    `yaml:"daily-request-limit,omitempty" json:"daily-request-limit,omitempty"`
-	DailyTokenLimit   int64    `yaml:"daily-token-limit,omitempty" json:"daily-token-limit,omitempty"`
-	RequestsPerMinute int64    `yaml:"requests-per-minute,omitempty" json:"requests-per-minute,omitempty"`
-	Disabled          bool     `yaml:"disabled,omitempty" json:"disabled,omitempty"`
+	ID               string   `yaml:"id,omitempty" json:"id,omitempty"`
+	APIKey           string   `yaml:"api-key" json:"api-key"`
+	Name             string   `yaml:"name,omitempty" json:"name,omitempty"`
+	AllowedProviders []string `yaml:"allowed-providers,omitempty" json:"allowed-providers,omitempty"`
+	AllowedModels    []string `yaml:"allowed-models,omitempty" json:"allowed-models,omitempty"`
+	// AllowedAuths limits a provider to specific credential IDs (auth file names), keyed by
+	// provider. Providers without an entry may use every credential.
+	AllowedAuths      map[string][]string `yaml:"allowed-auths,omitempty" json:"allowed-auths,omitempty"`
+	DailyLimitUSD     float64             `yaml:"daily-limit-usd,omitempty" json:"daily-limit-usd,omitempty"`
+	DailyRequestLimit int64               `yaml:"daily-request-limit,omitempty" json:"daily-request-limit,omitempty"`
+	DailyTokenLimit   int64               `yaml:"daily-token-limit,omitempty" json:"daily-token-limit,omitempty"`
+	RequestsPerMinute int64               `yaml:"requests-per-minute,omitempty" json:"requests-per-minute,omitempty"`
+	Disabled          bool                `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 }
 
 // OAuthModelAlias defines a model ID alias for a specific channel.

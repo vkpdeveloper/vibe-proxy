@@ -3,7 +3,9 @@ package management
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -15,36 +17,38 @@ import (
 )
 
 type clientAPIKeyInput struct {
-	Name              string   `json:"name"`
-	AllowedProviders  []string `json:"allowed_providers"`
-	AllowedModels     []string `json:"allowed_models"`
-	DailyLimitUSD     float64  `json:"daily_limit_usd"`
-	DailyRequestLimit int64    `json:"daily_request_limit"`
-	DailyTokenLimit   int64    `json:"daily_token_limit"`
-	RequestsPerMinute int64    `json:"requests_per_minute"`
-	Disabled          bool     `json:"disabled"`
+	Name              string              `json:"name"`
+	AllowedProviders  []string            `json:"allowed_providers"`
+	AllowedModels     []string            `json:"allowed_models"`
+	AllowedAuths      map[string][]string `json:"allowed_auths"`
+	DailyLimitUSD     float64             `json:"daily_limit_usd"`
+	DailyRequestLimit int64               `json:"daily_request_limit"`
+	DailyTokenLimit   int64               `json:"daily_token_limit"`
+	RequestsPerMinute int64               `json:"requests_per_minute"`
+	Disabled          bool                `json:"disabled"`
 }
 
 type clientAPIKeyView struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	MaskedKey         string   `json:"masked_key"`
-	AllowedProviders  []string `json:"allowed_providers"`
-	AllowedModels     []string `json:"allowed_models"`
-	DailyLimitUSD     float64  `json:"daily_limit_usd"`
-	DailyRequestLimit int64    `json:"daily_request_limit"`
-	DailyTokenLimit   int64    `json:"daily_token_limit"`
-	RequestsPerMinute int64    `json:"requests_per_minute"`
-	Disabled          bool     `json:"disabled"`
-	Managed           bool     `json:"managed"`
-	TodayUSD          float64  `json:"today_usd"`
-	TodayRequests     int64    `json:"today_requests"`
-	TodayTokens       int64    `json:"today_tokens"`
-	MinuteRequests    int64    `json:"minute_requests"`
-	RemainingUSD      *float64 `json:"remaining_usd"`
-	Blocked           bool     `json:"blocked"`
-	BlockReason       string   `json:"block_reason,omitempty"`
-	ResetAt           string   `json:"reset_at"`
+	ID                string              `json:"id"`
+	Name              string              `json:"name"`
+	MaskedKey         string              `json:"masked_key"`
+	AllowedProviders  []string            `json:"allowed_providers"`
+	AllowedModels     []string            `json:"allowed_models"`
+	AllowedAuths      map[string][]string `json:"allowed_auths"`
+	DailyLimitUSD     float64             `json:"daily_limit_usd"`
+	DailyRequestLimit int64               `json:"daily_request_limit"`
+	DailyTokenLimit   int64               `json:"daily_token_limit"`
+	RequestsPerMinute int64               `json:"requests_per_minute"`
+	Disabled          bool                `json:"disabled"`
+	Managed           bool                `json:"managed"`
+	TodayUSD          float64             `json:"today_usd"`
+	TodayRequests     int64               `json:"today_requests"`
+	TodayTokens       int64               `json:"today_tokens"`
+	MinuteRequests    int64               `json:"minute_requests"`
+	RemainingUSD      *float64            `json:"remaining_usd"`
+	Blocked           bool                `json:"blocked"`
+	BlockReason       string              `json:"block_reason,omitempty"`
+	ResetAt           string              `json:"reset_at"`
 }
 
 type clientAPIKeyModelOption struct {
@@ -244,12 +248,32 @@ func clientAPIKeyPolicyFromInput(input clientAPIKeyInput) (config.ClientAPIKeyPo
 		Name:              input.Name,
 		AllowedProviders:  input.AllowedProviders,
 		AllowedModels:     input.AllowedModels,
+		AllowedAuths:      cleanAllowedAuths(input.AllowedAuths, input.AllowedProviders),
 		DailyLimitUSD:     input.DailyLimitUSD,
 		DailyRequestLimit: input.DailyRequestLimit,
 		DailyTokenLimit:   input.DailyTokenLimit,
 		RequestsPerMinute: input.RequestsPerMinute,
 		Disabled:          input.Disabled,
 	}, ""
+}
+
+// cleanAllowedAuths keeps credential selections only for providers the key may use, keyed by
+// lowercase provider. A provider with no selected credentials keeps all of them.
+func cleanAllowedAuths(auths map[string][]string, allowedProviders []string) map[string][]string {
+	out := make(map[string][]string, len(auths))
+	for provider, ids := range auths {
+		provider = strings.ToLower(strings.TrimSpace(provider))
+		if !slices.ContainsFunc(allowedProviders, func(allowed string) bool { return strings.EqualFold(allowed, provider) }) {
+			continue
+		}
+		if ids = cleanStringList(ids); len(ids) > 0 {
+			out[provider] = append(out[provider], ids...)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func buildClientAPIKeyViews(keys []string, policies []config.ClientAPIKeyPolicy, store clientpolicy.UsageReader, now time.Time) []clientAPIKeyView {
@@ -284,6 +308,7 @@ func buildClientAPIKeyViews(keys []string, policies []config.ClientAPIKeyPolicy,
 			MaskedKey:         clientpolicy.MaskAPIKey(apiKey),
 			AllowedProviders:  append([]string{}, policy.AllowedProviders...),
 			AllowedModels:     append([]string{}, policy.AllowedModels...),
+			AllowedAuths:      maps.Clone(policy.AllowedAuths),
 			DailyLimitUSD:     policy.DailyLimitUSD,
 			DailyRequestLimit: policy.DailyRequestLimit,
 			DailyTokenLimit:   policy.DailyTokenLimit,
