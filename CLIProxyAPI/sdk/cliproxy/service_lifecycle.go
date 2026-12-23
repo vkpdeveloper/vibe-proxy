@@ -242,6 +242,7 @@ func (s *Service) Run(ctx context.Context) error {
 	s.registerModelRefreshCallback()
 	if !homeEnabled {
 		go s.runAntigravityModelRefresh(ctx)
+		go s.runClaudeUpstreamModelDiscovery(ctx)
 	}
 
 	if s.quotaDrainCollector != nil {
