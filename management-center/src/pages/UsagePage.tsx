@@ -15,6 +15,7 @@ import {
   Alert02Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
+  Cancel01Icon,
   ChartHistogramIcon,
   InformationCircleIcon,
   RefreshIcon,
@@ -56,6 +57,19 @@ import {
   toneForSuccessRate,
   type MeterTone,
 } from '@/features/dashboard/utils';
+import { CustomRange } from '@/features/usage/CustomRange';
+import {
+  DEFAULT_PRESET,
+  PRESETS,
+  addDays,
+  formatSpan,
+  isPreset,
+  readRange,
+  todayUtc,
+  utcDay,
+  type Preset,
+  type UsageRange,
+} from '@/features/usage/dateRange';
 import { cn } from '@/lib/utils';
 import {
   clientApiKeysApi,
@@ -66,14 +80,13 @@ import {
 import { useAuthStore } from '@/stores';
 import { formatCompactNumber, formatDateValue } from '@/utils/format';
 
-const RANGES = ['today', '7d', '30d', 'month', 'all'] as const;
-type Range = (typeof RANGES)[number];
 type Dimension = 'client' | 'provider' | 'account' | 'model' | 'auth';
 /** A chart bar: one day, or one week (Monday to Sunday, UTC) on long ranges. */
 type Bar = { start: string; end: string; usd: number };
 
-const DEFAULT_RANGE: Range = '30d';
 const DIMENSIONS: Dimension[] = ['client', 'provider', 'account', 'model', 'auth'];
+/** Filters set by tapping a breakdown row. The client key filter has its own picker. */
+const ROW_FILTERS = ['provider', 'account', 'model'] as const;
 /** Keep the date axis legible: at most this many labels regardless of range. */
 const MAX_DATE_LABELS = 6;
 const MAX_DATE_LABELS_PHONE = 4;
@@ -82,26 +95,17 @@ const MAX_DAILY_BARS = 60;
 const DASH = '-';
 const ALL_KEYS = 'all';
 
-const isRange = (value: string | null): value is Range => RANGES.some((range) => range === value);
-
-const RANGE_LABELS: Record<Range, string> = {
+const RANGE_LABELS: Record<Preset, string> = {
   today: 'Today',
+  yesterday: 'Yesterday',
   '7d': '7D',
-  '30d': '30D',
-  month: 'Month',
   all: 'All',
 };
 
-/** The report's days are UTC dates (YYYY-MM-DD). */
-const utcDay = (date: string) => new Date(`${date}T00:00:00Z`);
-const todayUtc = () => new Date().toISOString().slice(0, 10);
-
-/** Every UTC date from `from` to `to`, inclusive. */
+/** Every date from `from` to `to`, inclusive. */
 function eachDay(from: string, to: string): string[] {
   const days: string[] = [];
-  for (const day = utcDay(from); day <= utcDay(to); day.setUTCDate(day.getUTCDate() + 1)) {
-    days.push(day.toISOString().slice(0, 10));
-  }
+  for (let day = from; day <= to; day = addDays(day, 1)) days.push(day);
   return days;
 }
 
@@ -153,11 +157,10 @@ const TONE_TEXT: Record<MeterTone, string> = {
   idle: 'text-muted-foreground',
 };
 
-const RANGE_META: Record<Range, string> = {
+const RANGE_META: Record<Preset, string> = {
   today: 'Today',
+  yesterday: 'Yesterday',
   '7d': 'Last 7 days',
-  '30d': 'Last 30 days',
-  month: 'This month',
   all: 'All time',
 };
 
@@ -185,16 +188,6 @@ function formatMoney(value: number, currency = 'USD'): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(value || 0);
-}
-
-function dateParams(range: Range): { from?: string } {
-  if (range === 'all') return {};
-  const now = new Date();
-  const from = new Date(now);
-  if (range === '7d') from.setDate(from.getDate() - 6);
-  if (range === '30d') from.setDate(from.getDate() - 29);
-  if (range === 'month') from.setDate(1);
-  return { from: from.toISOString().slice(0, 10) };
 }
 
 function breakdownRows(report: UsageCostReport | null, dimension: Dimension): UsageBreakdown[] {
@@ -257,53 +250,50 @@ function Stat({
   );
 }
 
-/** A breakdown row's name; with `pick` it is a button stretched over the whole row. */
+/** A breakdown row's name; with `onPick` a button covers the whole row to filter by it. */
 function RowName({
   row,
   label,
-  pick,
   onPick,
   className,
 }: {
   row: UsageBreakdown;
   /** Display name for the row's key, such as "Claude" for the provider id "claude". */
   label: (key: string) => string;
-  pick?: string;
-  onPick: (key: string) => void;
+  onPick?: () => void;
   className?: string;
 }) {
-  if (!pick) {
-    // Model rows come keyed "claude / claude-opus-5-5"; the provider only adds something when the
-    // model name doesn't already carry it, and then it reads as secondary text.
-    const model = row.provider ? row.model : undefined;
-    const provider =
-      model && row.provider && !model.toLowerCase().includes(row.provider.toLowerCase())
-        ? providerLabel(row.provider, row.provider)
-        : undefined;
-    return (
-      // Account and auth file rows are keyed by email: blur it like every other page, and keep it
-      // out of the native title.
-      <span
-        className={cn('flex min-w-0 items-baseline gap-1.5', className)}
-        title={row.key.includes('@') ? undefined : row.key}
-      >
-        <EmailPrivacyText className="min-w-0 truncate" text={model ?? label(row.key)} />
-        {provider && <span className="shrink-0 text-xs text-muted-foreground">{provider}</span>}
-      </span>
-    );
-  }
+  // Model rows come keyed "claude / claude-opus-5-5"; the provider only adds something when the
+  // model name doesn't already carry it, and then it reads as secondary text.
+  const model = row.provider ? row.model : undefined;
+  const provider =
+    model && row.provider && !model.toLowerCase().includes(row.provider.toLowerCase())
+      ? providerLabel(row.provider, row.provider)
+      : undefined;
+  const name = model ?? label(row.key);
+  const hasEmail = name.includes('@');
   return (
-    <button
-      type="button"
-      title={row.key}
-      onClick={() => onPick(pick)}
-      className={cn(
-        'min-w-0 cursor-pointer truncate text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset',
-        className
-      )}
+    // Account and auth file rows are keyed by email: blur it like every other page, and keep it
+    // out of the native title and the button's name.
+    <span
+      className={cn('flex min-w-0 items-baseline gap-1.5', className)}
+      title={hasEmail ? undefined : row.key}
     >
-      {row.key}
-    </button>
+      {/* A blurred email sits above the row's button, so tapping it still reveals it. */}
+      <EmailPrivacyText
+        className="min-w-0 truncate [&_button[tabindex='0']]:relative [&_button[tabindex='0']]:z-10"
+        text={name}
+      />
+      {provider && <span className="shrink-0 text-xs text-muted-foreground">{provider}</span>}
+      {onPick && (
+        <button
+          type="button"
+          aria-label={`Show only ${hasEmail ? 'this account' : name}`}
+          onClick={onPick}
+          className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        />
+      )}
+    </span>
   );
 }
 
@@ -314,45 +304,58 @@ export function UsagePage() {
   // API keys links here with this state; going back returns to that card.
   const fromApiKeys = (useLocation().state as { from?: string } | null)?.from === 'api-keys';
   const connectionStatus = useAuthStore((state) => state.connectionStatus);
-  // The range and key filter live in the URL (#/usage?range=today&key=<client key id>) so other
-  // pages can link to a view.
+  // The range and filters live in the URL (#/usage?range=today&key=<client key id>, or
+  // ?from=2026-12-01&to=2026-12-10) so other pages can link to a view.
   const [searchParams, setSearchParams] = useSearchParams();
-  const rangeParam = searchParams.get('range');
-  const range = isRange(rangeParam) ? rangeParam : DEFAULT_RANGE;
+  const today = todayUtc();
+  const range = readRange(searchParams, today);
   const clientKey = searchParams.get('key') || ALL_KEYS;
-  // The range swaps the view in place; changing the key (picker or a row) adds a history entry,
-  // so back returns to the previous key.
-  const setParam = (name: 'range' | 'key', value: string | null, replace = true) =>
+  const rowFilters = ROW_FILTERS.flatMap((name) => {
+    const value = searchParams.get(name);
+    return value ? [{ name, value }] : [];
+  });
+  // The range swaps the view in place; changing a filter adds a history entry, so back returns to
+  // the previous one.
+  const setParams = (changes: Record<string, string | null>, replace = false) =>
     setSearchParams(
       (params) => {
         const next = new URLSearchParams(params);
-        if (value === null) next.delete(name);
-        else next.set(name, value);
+        for (const [name, value] of Object.entries(changes)) {
+          if (value === null) next.delete(name);
+          else next.set(name, value);
+        }
         return next;
       },
       { replace }
     );
-  const setRange = (value: Range) => setParam('range', value === DEFAULT_RANGE ? null : value);
-  // The breakdown follows the key filter (keys for all keys, models for one) until the user picks
-  // one. A picked "Client keys" can't show one key, so that falls back to models meanwhile.
+  const setPreset = (value: Preset) =>
+    setParams({ range: value === DEFAULT_PRESET ? null : value, from: null, to: null }, true);
+  const setCustomRange = (from: string, to: string) => setParams({ range: null, from, to }, true);
+  // Filtered to one key, provider, account or model, a breakdown by it is that one row alone.
+  const dimensions = DIMENSIONS.filter((value) =>
+    value === 'client'
+      ? clientKey === ALL_KEYS
+      : !rowFilters.some((filter) => filter.name === value)
+  );
+  // The breakdown shows keys for all keys and models for one until the user picks something else.
+  // What they picked can be filtered down to one row, so that falls back meanwhile.
   const [chosenDimension, setDimension] = useState<Dimension | null>(null);
   const dimension =
-    chosenDimension && (chosenDimension !== 'client' || clientKey === ALL_KEYS)
-      ? chosenDimension
-      : clientKey === ALL_KEYS
-        ? 'client'
-        : 'model';
-  // A picked bar belongs to the range and key it was picked in; changing either drops it.
-  const scope = `${range}:${clientKey}`;
+    [chosenDimension ?? 'client', 'model' as const, ...dimensions].find((value) =>
+      dimensions.includes(value)
+    ) ?? 'auth';
+  // A picked bar belongs to the range and filters it was picked in; changing either drops it.
+  const scope = searchParams.toString();
   const [picked, setPicked] = useState<{ scope: string; start: string } | null>(null);
   const pickedStart = picked?.scope === scope ? picked.start : null;
   const [keyOptions, setKeyOptions] = useState<UsageBreakdown[]>([]);
   const [report, setReport] = useState<UsageCostReport | null>(null);
-  // The range and key the shown report belongs to; figures dim while a new one loads.
-  const [reportScope, setReportScope] = useState('');
+  // What the shown report covers. Figures dim while a new one loads, and the chart keeps the days
+  // of the report it draws.
+  const [reportView, setReportView] = useState<{ scope: string; range: UsageRange } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  // Drops responses that arrive after a newer range or key was picked.
+  // Drops responses that arrive after a newer range or filter was picked.
   const latestRequest = useRef(0);
   const top = useRef<HTMLDivElement>(null);
   const keyPicker = useRef<HTMLButtonElement>(null);
@@ -363,30 +366,39 @@ export function UsagePage() {
     setLoading(true);
     setError('');
     try {
+      // Read here rather than from render, so a refresh after midnight moves to the new day.
+      const loadedRange = readRange(searchParams, todayUtc());
+      const param = (name: string) => searchParams.get(name) || undefined;
+      const filters = {
+        client_key_id: param('key'),
+        provider: param('provider'),
+        account: param('account'),
+        model: param('model'),
+      };
       const next = await usageCostsApi.getReport({
-        ...dateParams(range),
-        ...(clientKey === ALL_KEYS ? {} : { client_key_id: clientKey }),
+        from: loadedRange.from,
+        to: loadedRange.to,
+        ...filters,
       });
       if (request !== latestRequest.current) return;
       setReport(next);
-      setReportScope(`${range}:${clientKey}`);
-      // A filtered report only lists the chosen key, so the picker keeps the last full list
-      // (adding the chosen key when the page opened already filtered).
+      setReportView({ scope: searchParams.toString(), range: loadedRange });
+      // A filtered report leaves keys out, so the picker keeps the last full list and only adds
+      // to it.
       const listed = next.by_client_key.filter((row) => row.client_key_id);
-      if (clientKey === ALL_KEYS) {
-        setKeyOptions(listed);
-      } else {
-        setKeyOptions((options) =>
-          options.some((row) => row.client_key_id === clientKey) ? options : [...options, ...listed]
-        );
-      }
+      const filtered = Object.values(filters).some(Boolean);
+      setKeyOptions((options) => {
+        if (!filtered) return listed;
+        const known = new Set(options.map((row) => row.client_key_id));
+        return [...options, ...listed.filter((row) => !known.has(row.client_key_id))];
+      });
     } catch (loadError) {
       if (request !== latestRequest.current) return;
       setError(loadError instanceof Error ? loadError.message : 'Unable to load usage accounting.');
     } finally {
       if (request === latestRequest.current) setLoading(false);
     }
-  }, [clientKey, connectionStatus, range]);
+  }, [connectionStatus, searchParams]);
 
   useEffect(() => {
     void load();
@@ -423,22 +435,19 @@ export function UsagePage() {
     return names;
   }, [keyList, keyOptions]);
 
-  const rows = useMemo(() => breakdownRows(report, dimension), [dimension, report]);
+  const rows = breakdownRows(report, dimension);
 
   const daily = report?.daily ?? [];
   const unpricedModels = report?.unpriced_models ?? [];
   const currency = report?.currency ?? 'USD';
   const maxRowCost = Math.max(...rows.map((row) => row.estimated_usd), 0);
-  const today = todayUtc();
   // Every day of the range, zero where nothing was spent, so a key that started mid-range still
   // draws from the range start.
   const spendByDay = new Map(daily.map((day) => [day.date, day.estimated_usd]));
-  const firstDay = [dateParams(range).from, daily[0]?.date]
-    .filter((day): day is string => Boolean(day))
-    .sort()[0];
+  const chartRange = reportView?.range ?? range;
   const chartDays =
-    daily.length > 0 && firstDay
-      ? eachDay(firstDay, daily.at(-1)!.date > today ? daily.at(-1)!.date : today).map((date) => ({
+    daily.length > 0
+      ? eachDay(chartRange.from ?? daily[0].date, chartRange.to ?? today).map((date) => ({
           date,
           usd: spendByDay.get(date) ?? 0,
         }))
@@ -496,7 +505,7 @@ export function UsagePage() {
     pickBar(next);
   };
   const pending = loading && !report;
-  const stale = report !== null && reportScope !== scope;
+  const stale = reportView !== null && reportView.scope !== scope;
   const pricedCoverage = report?.totals.successful
     ? (report.totals.priced_requests / report.totals.successful) * 100
     : 100;
@@ -513,11 +522,11 @@ export function UsagePage() {
       )
     : 0;
   const cacheShare = report && inputSide ? (report.totals.cached_tokens / inputSide) * 100 : 0;
-  const pickKey = (value: string) => setParam('key', value === ALL_KEYS ? null : value, false);
+  const pickKey = (value: string) => setParams({ key: value === ALL_KEYS ? null : value });
   // A row sits far down the page; going back up shows the totals the tap just filtered. The row's
-  // button goes away with the view, so focus moves to the picker that now names the key.
-  const pickKeyFromRow = (value: string) => {
-    pickKey(value);
+  // button goes away with the view, so focus moves up to the filters too.
+  const pickRow = (changes: Record<string, string>) => {
+    setParams(changes);
     keyPicker.current?.focus({ preventScroll: true });
     let scroller = top.current?.parentElement;
     while (scroller && scroller.scrollTop === 0) scroller = scroller.parentElement;
@@ -525,11 +534,26 @@ export function UsagePage() {
   };
   // Provider rows are keyed by id; show the names Home uses.
   const unknownProvider = t('dashboard.provider_unknown');
-  const rowLabel = (key: string) =>
-    dimension === 'provider' ? providerLabel(key, unknownProvider) : key;
-  // Client key rows filter the page to that key when tapped.
-  const drillable = dimension === 'client' && clientKey === ALL_KEYS;
-  const keyOf = (row: UsageBreakdown) => (drillable ? row.client_key_id : undefined);
+  const labelFor = (name: Dimension, value: string) =>
+    name === 'provider' ? providerLabel(value, unknownProvider) : value;
+  const rowLabel = (key: string) => labelFor(dimension, key);
+  // Rows filter the page to themselves when tapped, except credential types and usage from before
+  // client keys were tracked.
+  const drillable = dimension !== 'auth';
+  const rowParams = (row: UsageBreakdown): Record<string, string> | undefined => {
+    if (dimension === 'client') return row.client_key_id ? { key: row.client_key_id } : undefined;
+    if (dimension === 'provider') return { provider: row.key };
+    if (dimension === 'account') return { account: row.key };
+    // Two providers can serve the same model, and each has its own row.
+    if (dimension === 'model' && row.provider && row.model) {
+      return { provider: row.provider, model: row.model };
+    }
+    return undefined;
+  };
+  const rowPick = (row: UsageBreakdown) => {
+    const params = rowParams(row);
+    return params && (() => pickRow(params));
+  };
   // Until the key list arrives the picker says so, rather than flashing the raw key id.
   const keyName = keyChoices.get(clientKey) ?? (keyList ? clientKey : 'Loading…');
   const failed = report?.totals.failed ?? 0;
@@ -537,10 +561,6 @@ export function UsagePage() {
     ? (report.totals.successful / report.totals.requests) * 100
     : null;
   const empty = report?.totals.requests === 0;
-  // With one key picked, a breakdown by key is that key alone.
-  const dimensions =
-    clientKey === ALL_KEYS ? DIMENSIONS : DIMENSIONS.filter((value) => value !== 'client');
-  // The quickest way out of an empty view: a wider range first, then every key.
   // Plain words for the server's history notice.
   const historyNotes = report && (
     <>
@@ -556,12 +576,21 @@ export function UsagePage() {
       )}
     </>
   );
+  // The quickest way out of an empty view: a wider range first, then no filters.
   const widen =
-    range !== 'all'
-      ? { label: 'Show all time', apply: () => setRange('all') }
-      : clientKey !== ALL_KEYS
-        ? { label: 'Show all keys', apply: () => pickKey(ALL_KEYS) }
+    range.preset !== 'all'
+      ? { label: 'Show all time', apply: () => setPreset('all') }
+      : clientKey !== ALL_KEYS || rowFilters.length > 0
+        ? {
+            label: 'Clear filters',
+            apply: () => setParams({ key: null, provider: null, account: null, model: null }),
+          }
         : null;
+  const rangeMeta =
+    range.preset !== 'custom'
+      ? RANGE_META[range.preset]
+      : range.from && range.to && formatSpan(range.from, range.to, today, i18n.language);
+  const singleDay = chartRange.from !== undefined && chartRange.from === chartRange.to;
 
   return (
     <>
@@ -587,27 +616,33 @@ export function UsagePage() {
       >
         <div ref={top} className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* Phones stack the range over the key picker; five ranges and a picker don't fit one row. */}
-            <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:flex-col max-sm:items-stretch">
+            {/* Phones put the presets over the custom dates and the key picker, which share a line if they fit. */}
+            <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
               <ToggleGroup
                 type="single"
                 spacing={0}
-                value={range}
-                onValueChange={(value) => isRange(value) && setRange(value)}
+                value={range.preset}
+                onValueChange={(value) => isPreset(value) && setPreset(value)}
                 aria-label="Usage date range"
                 className="max-sm:w-full"
               >
-                {RANGES.map((value) => (
+                {PRESETS.map((value) => (
                   <ToggleGroupItem key={value} value={value} className="h-8 px-3 max-sm:flex-1">
                     {RANGE_LABELS[value]}
                   </ToggleGroupItem>
                 ))}
               </ToggleGroup>
+              <CustomRange
+                range={range}
+                today={today}
+                language={i18n.language}
+                onPick={setCustomRange}
+              />
               <Select value={clientKey} onValueChange={pickKey}>
                 <SelectTrigger
                   ref={keyPicker}
                   aria-label="Client key"
-                  className="min-w-40 data-[size=default]:h-9 max-sm:w-full max-sm:data-[size=default]:h-10"
+                  className="min-w-40 data-[size=default]:h-9 max-sm:min-w-0 max-sm:flex-1 max-sm:basis-[calc(50%-4px)] max-sm:data-[size=default]:h-10"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -623,10 +658,31 @@ export function UsagePage() {
                   )}
                 </SelectContent>
               </Select>
+              {rowFilters.length > 0 && (
+                <div className="flex min-w-0 flex-wrap gap-2 max-sm:w-full">
+                  {rowFilters.map(({ name, value }) => (
+                    <span
+                      key={name}
+                      className="flex h-9 max-w-full min-w-0 items-center gap-1 rounded-lg bg-muted pr-1 pl-3 text-sm max-sm:h-10 max-sm:pr-0"
+                    >
+                      <EmailPrivacyText className="min-w-0 truncate" text={labelFor(name, value)} />
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        className="max-sm:size-10"
+                        aria-label={`Remove ${name} filter`}
+                        onClick={() => setParams({ [name]: null })}
+                      >
+                        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+                      </Button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
             {/* Phones skip this line: the range is picked right above and the tiles repeat the counts. */}
             <p className="flex flex-wrap items-center gap-x-2 text-[13px] text-muted-foreground max-sm:hidden">
-              <span>{RANGE_META[range]}</span>
+              <span>{rangeMeta}</span>
               <span className="text-faint" aria-hidden="true">
                 ·
               </span>
@@ -684,7 +740,8 @@ export function UsagePage() {
               <div className="col-span-2 flex min-w-0 flex-col gap-1.5 bg-card p-4 min-[900px]:col-span-4">
                 <span className="text-[13px] text-muted-foreground">
                   {t('usage.spend', { defaultValue: 'Spend' })}
-                  {range === 'today' && ' today'}
+                  {range.preset === 'today' && ' today'}
+                  {range.preset === 'yesterday' && ' yesterday'}
                 </span>
                 {pending ? (
                   <>
@@ -760,7 +817,7 @@ export function UsagePage() {
           )}
         </div>
 
-        {range !== 'today' && !empty && (
+        {!singleDay && !empty && (
           <Section
             title={
               weekly ? 'Weekly spend' : t('usage.daily_spend', { defaultValue: 'Daily spend' })
@@ -954,20 +1011,19 @@ export function UsagePage() {
                       key={row.key}
                       className={cn(
                         'relative flex flex-col gap-2 px-4 py-3',
-                        keyOf(row) && 'transition-colors duration-150 active:bg-muted'
+                        rowParams(row) && 'transition-colors duration-150 active:bg-muted'
                       )}
                     >
                       <div className="flex items-center justify-between gap-3">
                         <RowName
                           row={row}
                           label={rowLabel}
-                          pick={keyOf(row)}
-                          onPick={pickKeyFromRow}
+                          onPick={rowPick(row)}
                           className="text-sm"
                         />
                         <span className="flex shrink-0 items-center gap-1 text-sm font-medium">
                           {formatMoney(row.estimated_usd, report?.currency)}
-                          {keyOf(row) && (
+                          {rowParams(row) && (
                             <HugeiconsIcon
                               icon={ArrowRight01Icon}
                               aria-hidden
@@ -1038,15 +1094,16 @@ export function UsagePage() {
                       rows.map((row) => (
                         <TableRow
                           key={row.key}
-                          className={cn(keyOf(row) && 'relative cursor-pointer active:bg-muted')}
+                          className={cn(
+                            rowParams(row) && 'relative cursor-pointer active:bg-muted'
+                          )}
                         >
                           <TableCell className="max-w-0 px-4 whitespace-normal sm:max-w-56">
                             <div className="flex min-w-0 flex-col gap-1.5 py-0.5">
                               <RowName
                                 row={row}
                                 label={rowLabel}
-                                pick={keyOf(row)}
-                                onPick={pickKeyFromRow}
+                                onPick={rowPick(row)}
                                 className="text-[13px]"
                               />
                               <Meter
@@ -1072,7 +1129,7 @@ export function UsagePage() {
                           <TableCell className="px-4 text-right text-[13px] font-medium tabular-nums">
                             <span className="inline-flex items-center gap-1">
                               {formatMoney(row.estimated_usd, report?.currency)}
-                              {keyOf(row) ? (
+                              {rowParams(row) ? (
                                 <HugeiconsIcon
                                   icon={ArrowRight01Icon}
                                   aria-hidden

@@ -99,8 +99,18 @@ function normalizeReport(report: UsageCostReport): UsageCostReport {
   };
 }
 
+/** Dates are UTC days (YYYY-MM-DD), both included. Omitted fields match everything. */
+export interface UsageCostParams {
+  from?: string;
+  to?: string;
+  client_key_id?: string;
+  provider?: string;
+  account?: string;
+  model?: string;
+}
+
 export const usageCostsApi = {
-  getReport: async (params?: { from?: string; to?: string; client_key_id?: string }) => {
+  getReport: async (params?: UsageCostParams) => {
     const report = await apiClient.get<UsageCostReport>('/usage-costs', { params });
     return normalizeReport(report);
   },

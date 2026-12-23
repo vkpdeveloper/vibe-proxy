@@ -65,17 +65,28 @@ type Report struct {
 	Historical      HistoricalCoverage `json:"historical"`
 }
 
-// Report aggregates events in [from, to). A non-empty clientKeyID limits every total,
-// breakdown and daily row to that client key.
-func (s *Store) Report(from, to *time.Time, clientKeyID string) Report {
+// Filter limits which events a report covers. Empty fields match everything.
+type Filter struct {
+	// From is inclusive and To is exclusive.
+	From, To    *time.Time
+	ClientKeyID string
+	// Provider, Account and Model match the labels the report's breakdown rows use.
+	Provider string
+	Account  string
+	Model    string
+}
+
+// Report aggregates the events matching filter. The filter applies to every total,
+// breakdown and daily row.
+func (s *Store) Report(filter Filter) Report {
 	currency, asOf, rules := s.CatalogInfo()
 	report := Report{
 		Currency:        normalizedLabel(currency, "USD"),
 		PricingAsOf:     asOf,
 		PricingRules:    rules,
-		From:            from,
-		To:              to,
-		ClientKeyID:     clientKeyID,
+		From:            filter.From,
+		To:              filter.To,
+		ClientKeyID:     filter.ClientKeyID,
 		GeneratedAt:     time.Now(),
 		ByProvider:      make([]Breakdown, 0),
 		ByAccount:       make([]Breakdown, 0),
@@ -98,28 +109,37 @@ func (s *Store) Report(from, to *time.Time, clientKeyID string) Report {
 	unpriced := make(map[string]*UnpricedModel)
 
 	for _, event := range s.Events() {
-		if from != nil && event.Timestamp.Before(*from) {
+		if filter.From != nil && event.Timestamp.Before(*filter.From) {
 			continue
 		}
-		if to != nil && !event.Timestamp.Before(*to) {
+		if filter.To != nil && !event.Timestamp.Before(*filter.To) {
 			continue
 		}
-		if clientKeyID != "" && event.ClientKeyID != clientKeyID {
+		if filter.ClientKeyID != "" && event.ClientKeyID != filter.ClientKeyID {
+			continue
+		}
+		providerKey := normalizedLabel(event.Provider, "unknown")
+		if filter.Provider != "" && providerKey != filter.Provider {
+			continue
+		}
+		accountKey := normalizedLabel(event.Account, "unknown account")
+		if filter.Account != "" && accountKey != filter.Account {
+			continue
+		}
+		modelKey := normalizedLabel(event.Model, "unknown")
+		if filter.Model != "" && modelKey != filter.Model {
 			continue
 		}
 		addEventTotals(&report.Totals, event)
 
-		providerKey := normalizedLabel(event.Provider, "unknown")
 		providerRow := ensureBreakdown(provider, providerKey)
 		providerRow.Provider = providerKey
 		addEventTotals(&providerRow.Totals, event)
 
-		accountKey := normalizedLabel(event.Account, "unknown account")
 		accountRow := ensureBreakdown(account, accountKey)
 		accountRow.Account = accountKey
 		addEventTotals(&accountRow.Totals, event)
 
-		modelKey := normalizedLabel(event.Model, "unknown")
 		modelRow := ensureBreakdown(model, modelKey)
 		modelRow.Model = modelKey
 		addEventTotals(&modelRow.Totals, event)

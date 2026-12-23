@@ -1,14 +1,83 @@
 package management
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
+	usageledger "github.com/router-for-me/CLIProxyAPI/v8/internal/usage"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
+
+func TestGetUsageCostsFiltersByDatesAndBreakdown(t *testing.T) {
+	dir := t.TempDir()
+	store, errStore := usageledger.NewStore(filepath.Join(dir, "usage"), filepath.Join(dir, "logs"), true)
+	if errStore != nil {
+		t.Fatalf("NewStore() error = %v", errStore)
+	}
+	for _, record := range []struct{ at, provider, account, model string }{
+		{"2026-09-01T23:59:59Z", "claude", "a@example.com", "claude-opus-5-5"},
+		{"2026-09-02T00:00:00Z", "claude", "a@example.com", "claude-opus-5-5"},
+		{"2026-09-02T23:59:59Z", "claude", "b@example.com", "claude-sonnet-5-5"},
+		{"2026-09-03T00:00:00Z", "codex", "a@example.com", "gpt-5.4"},
+	} {
+		at, errParse := time.Parse(time.RFC3339, record.at)
+		if errParse != nil {
+			t.Fatalf("parse %q: %v", record.at, errParse)
+		}
+		store.HandleUsage(context.Background(), coreusage.Record{
+			Provider:    record.provider,
+			Model:       record.model,
+			Source:      record.account,
+			AuthType:    "oauth",
+			RequestedAt: at,
+			Detail:      coreusage.Detail{InputTokens: 10, OutputTokens: 10, TotalTokens: 20},
+		})
+	}
+	h := &Handler{usageStore: store}
+
+	for _, tc := range []struct {
+		query    string
+		status   int
+		requests int64
+	}{
+		{"", http.StatusOK, 4},
+		// Both dates are included, so one date twice is that whole UTC day.
+		{"?from=2026-09-02&to=2026-09-02", http.StatusOK, 2},
+		{"?from=2026-09-02&to=2026-09-03", http.StatusOK, 3},
+		{"?provider=claude", http.StatusOK, 3},
+		{"?account=a%40example.com", http.StatusOK, 3},
+		{"?provider=claude&model=claude-sonnet-5-5", http.StatusOK, 1},
+		{"?provider=codex&model=claude-sonnet-5-5", http.StatusOK, 0},
+		{"?from=2026-09-02&to=2026-09-02&account=a%40example.com", http.StatusOK, 1},
+		{"?from=2026-09-03&to=2026-09-02", http.StatusBadRequest, 0},
+		{"?from=nope", http.StatusBadRequest, 0},
+	} {
+		rec := httptest.NewRecorder()
+		ginCtx, _ := gin.CreateTestContext(rec)
+		ginCtx.Request = httptest.NewRequest(http.MethodGet, "/v8/management/usage-costs"+tc.query, nil)
+		h.GetUsageCosts(ginCtx)
+		if rec.Code != tc.status {
+			t.Fatalf("%q: status = %d, want %d body=%s", tc.query, rec.Code, tc.status, rec.Body.String())
+		}
+		if tc.status != http.StatusOK {
+			continue
+		}
+		var report usageledger.Report
+		if errUnmarshal := json.Unmarshal(rec.Body.Bytes(), &report); errUnmarshal != nil {
+			t.Fatalf("%q: unmarshal report: %v", tc.query, errUnmarshal)
+		}
+		if report.Totals.Requests != tc.requests {
+			t.Errorf("%q: requests = %d, want %d", tc.query, report.Totals.Requests, tc.requests)
+		}
+	}
+}
 
 func TestGetUsageQueuePopsRequestedRecords(t *testing.T) {
 	withManagementUsageQueue(t, func() {

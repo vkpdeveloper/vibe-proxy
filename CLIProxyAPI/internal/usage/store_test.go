@@ -36,7 +36,7 @@ func TestStorePersistsPricesAndGroupsUsage(t *testing.T) {
 		},
 	})
 
-	report := store.Report(nil, nil, "")
+	report := store.Report(Filter{})
 	if report.Totals.Requests != 1 || report.Totals.TotalTokens != 200_000 {
 		t.Fatalf("unexpected totals: %+v", report.Totals)
 	}
@@ -62,7 +62,7 @@ func TestStorePersistsPricesAndGroupsUsage(t *testing.T) {
 	if errReload != nil {
 		t.Fatalf("reloaded NewStore() error = %v", errReload)
 	}
-	if got := reloaded.Report(nil, nil, "").Totals.Requests; got != 1 {
+	if got := reloaded.Report(Filter{}).Totals.Requests; got != 1 {
 		t.Fatalf("persisted request count = %d, want 1", got)
 	}
 	// Replaying the same request ID/model/tokens is idempotent.
@@ -70,7 +70,7 @@ func TestStorePersistsPricesAndGroupsUsage(t *testing.T) {
 		Provider: "codex", Model: "gpt-5.4", APIKey: "client-secret", Source: "person@example.com", AuthType: "oauth", RequestedAt: requestedAt,
 		Detail: coreusage.Detail{InputTokens: 100_000, OutputTokens: 100_000, CachedTokens: 20_000, TotalTokens: 200_000},
 	})
-	if got := reloaded.Report(nil, nil, "").Totals.Requests; got != 1 {
+	if got := reloaded.Report(Filter{}).Totals.Requests; got != 1 {
 		t.Fatalf("deduplicated request count = %d, want 1", got)
 	}
 }
@@ -209,7 +209,7 @@ Status: 200
 	if errStore != nil {
 		t.Fatalf("NewStore() error = %v", errStore)
 	}
-	report := store.Report(nil, nil, "")
+	report := store.Report(Filter{})
 	if report.Totals.Requests != 1 || report.Totals.TotalTokens != 120 {
 		t.Fatalf("imported totals = %+v", report.Totals)
 	}
@@ -224,7 +224,7 @@ Status: 200
 	if errReload != nil {
 		t.Fatal(errReload)
 	}
-	if got := reloaded.Report(nil, nil, "").Totals.Requests; got != 1 {
+	if got := reloaded.Report(Filter{}).Totals.Requests; got != 1 {
 		t.Fatalf("reimported totals request count = %d, want 1", got)
 	}
 }
@@ -266,7 +266,7 @@ func TestStoreRepricesHistoryOnLoad(t *testing.T) {
 	if errStore != nil {
 		t.Fatalf("NewStore() error = %v", errStore)
 	}
-	report := store.Report(nil, nil, "")
+	report := store.Report(Filter{})
 	if report.Totals.PricedRequests != 2 || report.Totals.UnpricedRequests != 1 {
 		t.Fatalf("priced/unpriced = %d/%d, want 2/1", report.Totals.PricedRequests, report.Totals.UnpricedRequests)
 	}
@@ -325,7 +325,7 @@ func TestEmptyReportUsesEmptyCollections(t *testing.T) {
 	if errStore != nil {
 		t.Fatal(errStore)
 	}
-	report := store.Report(nil, nil, "")
+	report := store.Report(Filter{})
 	if report.ByProvider == nil || report.ByAccount == nil || report.ByModel == nil || report.ByProviderModel == nil || report.ByAuthType == nil || report.ByClientKey == nil {
 		t.Fatal("empty report breakdowns must be JSON arrays, not null")
 	}
@@ -354,7 +354,7 @@ func TestReportFiltersByClientKey(t *testing.T) {
 		})
 	}
 
-	all := store.Report(nil, nil, "")
+	all := store.Report(Filter{})
 	if all.Totals.Requests != 3 || len(all.ByClientKey) != 2 {
 		t.Fatalf("unfiltered report: totals %+v, keys %+v", all.Totals, all.ByClientKey)
 	}
@@ -365,7 +365,7 @@ func TestReportFiltersByClientKey(t *testing.T) {
 		}
 	}
 
-	filtered := store.Report(nil, nil, keyB)
+	filtered := store.Report(Filter{ClientKeyID: keyB})
 	if filtered.ClientKeyID != keyB || filtered.Totals.Requests != 2 || filtered.Totals.TotalTokens != 4000 {
 		t.Fatalf("filtered totals = %+v", filtered.Totals)
 	}

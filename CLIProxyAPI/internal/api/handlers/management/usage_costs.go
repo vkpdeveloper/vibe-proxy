@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	usageledger "github.com/router-for-me/CLIProxyAPI/v8/internal/usage"
 )
 
 const usageDateLayout = "2006-01-02"
@@ -30,7 +31,14 @@ func (h *Handler) GetUsageCosts(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "from must be earlier than to"})
 		return
 	}
-	c.JSON(http.StatusOK, h.usageStore.Report(from, to, strings.TrimSpace(c.Query("client_key_id"))))
+	c.JSON(http.StatusOK, h.usageStore.Report(usageledger.Filter{
+		From:        from,
+		To:          to,
+		ClientKeyID: strings.TrimSpace(c.Query("client_key_id")),
+		Provider:    strings.TrimSpace(c.Query("provider")),
+		Account:     strings.TrimSpace(c.Query("account")),
+		Model:       strings.TrimSpace(c.Query("model")),
+	}))
 }
 
 func parseUsageTime(value string, endExclusive bool) (*time.Time, error) {
