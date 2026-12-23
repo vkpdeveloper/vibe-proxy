@@ -61,7 +61,8 @@ services:
     restart: always
     depends_on:
       - nginx
-    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    # HTTP/2 instead of QUIC: QUIC connections here stayed slow (about 1 KB/s) after a network blip.
+    command: tunnel --no-autoupdate --protocol http2 --config /etc/cloudflared/config.yml run
     volumes:
       - ./cloudflared/config.yml:/etc/cloudflared/config.yml:ro
       - ${HOME}/.cloudflared/3111cade-e66f-4a23-b07c-1cdb408678c5.json:/etc/cloudflared/credentials.json:ro
