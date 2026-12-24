@@ -1211,6 +1211,15 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 		}
 	}()
 
+	m.publishQuotaState(snapshot, now)
+	if errPersist != nil {
+		return nil, nil, errPersist
+	}
+	return snapshot, models, nil
+}
+
+func (m *Manager) publishQuotaState(snapshot *Auth, now time.Time) {
+	authID := snapshot.ID
 	supportedModels, regEpoch := registry.GetGlobalRegistry().GetModelsAndEpochForClient(authID)
 	projections := make([]registry.ClientModelProjection, 0, len(supportedModels))
 	for _, sm := range supportedModels {
@@ -1219,16 +1228,10 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 		}
 		projections = append(projections, m.clientModelProjectionForAuth(snapshot, sm.ID, now))
 	}
-	if snapshot != nil {
-		registry.GetGlobalRegistry().ApplyClientModelProjections(authID, regEpoch, snapshot.Generation, projections)
-	}
-	if m.scheduler != nil && snapshot != nil {
+	registry.GetGlobalRegistry().ApplyClientModelProjections(authID, regEpoch, snapshot.Generation, projections)
+	if m.scheduler != nil {
 		m.scheduler.upsertAuth(snapshot)
 	}
-	if errPersist != nil {
-		return nil, nil, errPersist
-	}
-	return snapshot, models, nil
 }
 
 func modelsForRegisteredAuth(authID string) []string {

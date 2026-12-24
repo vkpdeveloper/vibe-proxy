@@ -1,13 +1,26 @@
 package auth
 
 import (
+	"context"
 	"strings"
 	"time"
+
+	"github.com/MoeForge/moego/ojson"
 )
 
+// RequestQuotaRefresh wakes the existing collector after a dashboard reset.
+func (m *Manager) RequestQuotaRefresh() {
+	m.mu.RLock()
+	notify := m.quotaRefreshNotifier
+	m.mu.RUnlock()
+	if notify != nil {
+		notify()
+	}
+}
+
 // UpdateCapacity replaces the runtime-only proactive quota snapshot for an auth.
-// It deliberately bypasses persistence and lifecycle hooks so credential files
-// are never rewritten by quota polling.
+// Recovery updates the separate cooldown store. Polling never rewrites
+// credential files or invokes credential lifecycle hooks.
 func (m *Manager) UpdateCapacity(authID string, state CapacityState) bool {
 	if m == nil || strings.TrimSpace(authID) == "" {
 		return false
@@ -23,14 +36,60 @@ func (m *Manager) UpdateCapacity(authID string, state CapacityState) bool {
 		m.mu.Unlock()
 		return false
 	}
+	now := time.Now()
+	restored := claudeCapacityRestored(auth, state, now)
 	auth.Capacity = state
+	if restored {
+		releaseCredentialQuota(auth, auth, now)
+		delete(m.quotaFailureCounts, authID)
+		auth.Generation++
+		auth.UpdatedAt = now
+	}
 	snapshot := auth.Clone()
 	m.mu.Unlock()
 
-	if m.scheduler != nil {
+	if restored {
+		m.publishQuotaState(snapshot, now)
+		m.persistCooldownStates(context.Background())
+	} else if m.scheduler != nil {
 		m.scheduler.upsertAuth(snapshot)
 	}
 	return true
+}
+
+// Claude can restore usage without changing the weekly reset date. Only a
+// successful usage request started after the 429 can supersede that cooldown.
+func claudeCapacityRestored(auth *Auth, state CapacityState, now time.Time) bool {
+	if state.Provider != "claude" || executorKeyFromAuth(auth) != "claude" ||
+		!auth.Quota.Exceeded || auth.Quota.Reason != "credential_quota" || !auth.Quota.NextRecoverAt.After(now) ||
+		isAuthDisabled(auth) || hasUnauthorizedAuthFailure(auth) || effectiveCredQuotaForceUntil(auth).After(now) {
+		return false
+	}
+	if !state.Supported || state.LastError != "" || state.FetchedAt.After(now) ||
+		!state.FetchedAt.After(auth.UpdatedAt) || !state.FetchedAt.After(auth.Capacity.FetchedAt) ||
+		!state.FetchedAt.After(auth.Quota.ObservedAt) ||
+		!state.StaleAt.After(now) || ojson.GetBytesNoCopy(state.ResetGrants, "at_limit").Bool() {
+		return false
+	}
+
+	var weekly, session bool
+	for _, window := range state.Windows {
+		if window.ID != "seven-day" && window.ID != "five-hour" {
+			continue
+		}
+		if !window.Known || !window.Routing || window.HardExhausted || normalizedCapacityPercent(window.RemainingPercent) == 0 ||
+			(!window.ResetAt.IsZero() && !window.ResetAt.After(now)) {
+			return false
+		}
+		weekly = weekly || window.ID == "seven-day"
+		session = session || window.ID == "five-hour"
+	}
+	// Some plans have no session window. A missing window is not proof of
+	// recovery if the upstream rejection explicitly identified that limit.
+	signals := auth.Quota.cooldownSignals
+	sessionRejected := strings.EqualFold(signals["Anthropic-Ratelimit-Unified-5h-Status"], "rejected") ||
+		strings.EqualFold(signals["Anthropic-Ratelimit-Unified-Representative-Claim"], "five_hour")
+	return weekly && (session || !sessionRejected)
 }
 
 // RecordRoutingSelection marks authID as the provider's current routing choice.

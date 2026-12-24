@@ -1033,6 +1033,13 @@ func applyDevinQuotaRestoration(auth, existing *Auth, now time.Time) bool {
 		return false
 	}
 
+	releaseCredentialQuota(auth, existing, now)
+	return true
+}
+
+// releaseCredentialQuota removes the shared limit while preserving independent
+// model failures and forced cooldowns. The caller verifies provider recovery.
+func releaseCredentialQuota(auth, existing *Auth, now time.Time) {
 	applyCooldownFields(&auth.Quota, QuotaState{})
 	for _, state := range auth.ModelStates {
 		if state == nil {
@@ -1040,14 +1047,14 @@ func applyDevinQuotaRestoration(auth, existing *Auth, now time.Time) bool {
 		}
 		reason := strings.TrimSpace(state.Quota.Reason)
 		wrapped := state.credentialQuotaPropagated || reason == "credential_quota"
-		if !state.Quota.Exceeded || (reason != "quota" && !wrapped) {
+		// Older Devin records can lack the propagation marker on the model
+		// that reported the account limit.
+		legacyDevin := reason == "quota" && strings.EqualFold(existing.Provider, "devin")
+		if !state.Quota.Exceeded || (!wrapped && !legacyDevin) {
 			continue
 		}
 		// A wrapped sibling carries its independent layer in the shadow.
-		// Reinstate that exact block (if still live) instead of erasing it;
-		// the reporting model ("quota" unwrapped) and pure propagation
-		// targets (no shadow) fully release. Deadline or status heuristics
-		// cannot recover this provenance reliably.
+		// Reinstate that exact block if still live.
 		if shadow := state.credentialQuotaShadow; shadow != nil && isModelStateActiveCooldown(shadow, now) {
 			*state = *shadow.cloneShallow()
 			state.UpdatedAt = now
@@ -1084,7 +1091,6 @@ func applyDevinQuotaRestoration(auth, existing *Auth, now time.Time) bool {
 			auth.Status = StatusError
 		}
 	}
-	return true
 }
 
 // isDevinQuotaExhaustionMessage reports whether text is Devin's explicit

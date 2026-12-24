@@ -1490,3 +1490,25 @@ func TestAPICallRejectsWhenOnlyIDTokenPresentWithoutRefreshToken(t *testing.T) {
 		t.Fatal("upstream must not be hit when access token cannot be resolved")
 	}
 }
+
+func TestClaudeResetSucceeded(t *testing.T) {
+	const target = "https://api.anthropic.com/api/organizations/example/reset_rate_limits"
+	for _, tc := range []struct {
+		method, url string
+		status      int
+		body        string
+		want        bool
+	}{
+		{"POST", target, 200, `{"result":"reset"}`, true},
+		{"POST", target, 200, `{"result":"already_used"}`, true},
+		{"POST", target, 200, `{"result":"ineligible"}`, false},
+		{"POST", target, 429, `{"result":"reset"}`, false},
+		{"GET", target, 200, `{"result":"reset"}`, false},
+		{"POST", "https://api.anthropic.com/api/oauth/usage", 200, `{"result":"reset"}`, false},
+	} {
+		req := httptest.NewRequest(tc.method, tc.url, nil)
+		if got := claudeResetSucceeded(req, tc.status, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s %s (%d %s): got %v, want %v", tc.method, tc.url, tc.status, tc.body, got, tc.want)
+		}
+	}
+}

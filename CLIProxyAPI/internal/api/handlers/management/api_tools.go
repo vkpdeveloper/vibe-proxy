@@ -236,11 +236,30 @@ func (h *Handler) APICall(c *gin.Context) {
 		return
 	}
 
+	// A claim only prompts a fresh usage check. Its response alone must never
+	// clear a cooldown, particularly when replaying a previous claim.
+	if c.GetBool(ConfigV8ContextKey) && auth != nil && auth.Provider == "claude" &&
+		claudeResetSucceeded(req, resp.StatusCode, respBody) {
+		h.authManager.RequestQuotaRefresh()
+	}
+
 	c.JSON(http.StatusOK, apiCallResponse{
 		StatusCode: resp.StatusCode,
 		Header:     resp.Header,
 		Body:       string(respBody),
 	})
+}
+
+func claudeResetSucceeded(req *http.Request, status int, body []byte) bool {
+	if req.Method != http.MethodPost || status < 200 || status >= 300 ||
+		req.URL.Scheme != "https" || req.URL.Host != "api.anthropic.com" ||
+		!strings.HasPrefix(req.URL.Path, "/api/organizations/") || !strings.HasSuffix(req.URL.Path, "/reset_rate_limits") {
+		return false
+	}
+	var claim struct {
+		Result string `json:"result"`
+	}
+	return json.Unmarshal(body, &claim) == nil && (claim.Result == "reset" || claim.Result == "already_used")
 }
 
 func firstNonEmptyString(values ...*string) string {
