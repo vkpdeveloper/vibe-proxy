@@ -831,14 +831,6 @@ fn account(s: &State, c: &Credential, position: usize, title: String) -> El {
         .gap(10.0)
         .opacity(if c.disabled { 0.6 } else { 1.0 })
         .child(head);
-    let (provider_name, _) = providers::provider(&c.provider_id());
-    box_ = box_.child(
-        text(provider_name)
-            .font(sans(11.5, 460.0))
-            .color(P.faint)
-            .truncate()
-            .mt(-6.0),
-    );
     let cap = c.quota_capacity.as_ref();
     let windows: Vec<&Window> = cap
         .map(|q| q.windows.iter().filter(|w| w.known).collect())
