@@ -285,11 +285,15 @@ fn empty(s: &State) -> El {
         .child(text(title).font(sans(13.5, 600.0)).color(P.text));
     if let Some(detail) = detail {
         c = c.child(
-            text(detail)
-                .font(sans(12.0, 450.0))
-                .color(P.text_muted)
-                .wrap()
-                .align(rune::Align::Center),
+            text(
+                fmt::public_label(&detail)
+                    .unwrap_or("Connection failed")
+                    .to_owned(),
+            )
+            .font(sans(12.0, 450.0))
+            .color(P.text_muted)
+            .wrap()
+            .align(rune::Align::Center),
         );
     }
     if matches!(s.conn, Conn::Failed(_)) {
@@ -606,11 +610,12 @@ fn top_models(snap: &Snapshot) -> El {
         );
     }
     for (i, m) in models.iter().take(5).enumerate() {
-        let (provider, model) = m.key.split_once('/').unwrap_or(("", m.key.as_str()));
+        let key = fmt::public_label(&m.key).unwrap_or("Model");
+        let (provider, model) = key.split_once('/').unwrap_or(("", key));
         let share = (m.totals.estimated_usd / total).clamp(0.0, 1.0) as f32;
         box_ = box_.child(
             col()
-                .key(format!("model-{}", m.key))
+                .key(format!("model-{i}-{key}"))
                 .px(PAD)
                 .py(9.0)
                 .gap(6.0)
@@ -633,7 +638,7 @@ fn top_models(snap: &Snapshot) -> El {
                         ),
                 )
                 .child(meter(
-                    &format!("model-share-{}", m.key),
+                    &format!("model-share-{i}-{key}"),
                     share,
                     P.primary,
                     0.15 + i as f32 * 0.04,
@@ -686,7 +691,21 @@ fn quotas(s: &State, snap: &Snapshot) -> Vec<El> {
                 .self_center(),
         ];
     }
-    snap.credentials.iter().map(|c| account(s, c)).collect()
+    let mut unnamed = 0;
+    snap.credentials
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let title = match c.display_name() {
+                Some(name) => name.to_owned(),
+                None => {
+                    unnamed += 1;
+                    format!("Account {unnamed}")
+                }
+            };
+            account(s, c, i, title)
+        })
+        .collect()
 }
 
 /// A provider's logo with its name as the tooltip, or its initial on a tile when there's no logo.
@@ -717,13 +736,10 @@ fn badge(t: &str, color: Color) -> El {
         .child(text(t.to_string()).font(sans(10.5, 600.0)).color(color))
 }
 
-fn account(s: &State, c: &Credential) -> El {
+fn account(s: &State, c: &Credential, position: usize, title: String) -> El {
     let now = s.now;
-    let id = if c.auth_index.is_empty() {
-        &c.name
-    } else {
-        &c.auth_index
-    };
+    let fallback = format!("row-{position}");
+    let id = fmt::public_label(&c.auth_index).unwrap_or(&fallback);
     let status = if c.disabled {
         Some(badge("Disabled", P.faint))
     } else if c.has_problem() {
@@ -739,7 +755,7 @@ fn account(s: &State, c: &Credential) -> El {
         .center_y()
         .child(provider_mark(&c.provider_id(), 18.0))
         .child(
-            text(c.title())
+            text(title.clone())
                 .font(sans(13.0, 600.0))
                 .color(P.text)
                 .truncate(),
@@ -747,7 +763,7 @@ fn account(s: &State, c: &Credential) -> El {
     if let Some(status) = status {
         head = head.child(status);
     }
-    let check = s.quota_checks.get(id).copied();
+    let check = s.quota_checks.get(&c.auth_index).copied();
     let checking = check == Some(QuotaCheck::Checking);
     let failed = matches!(check, Some(QuotaCheck::Failed(at)) if now - at < 10);
     let updated = matches!(check, Some(QuotaCheck::Updated(at)) if now - at < 4);
@@ -766,7 +782,7 @@ fn account(s: &State, c: &Credential) -> El {
         let mut help = if failed {
             "Refresh failed. Click to retry.".to_string()
         } else {
-            format!("Refresh quota for {}", c.title())
+            format!("Refresh quota for {title}")
         };
         if let Some(at) = c.quota_capacity.as_ref().and_then(|q| q.timestamp()) {
             help.push_str(&format!(" · Updated {}", fmt::ago(at, now)));
@@ -816,12 +832,8 @@ fn account(s: &State, c: &Credential) -> El {
         .opacity(if c.disabled { 0.6 } else { 1.0 })
         .child(head);
     let (provider_name, _) = providers::provider(&c.provider_id());
-    let sub = match c.subtitle() {
-        Some(email) => format!("{provider_name} · {email}"),
-        None => provider_name,
-    };
     box_ = box_.child(
-        text(sub)
+        text(provider_name)
             .font(sans(11.5, 460.0))
             .color(P.faint)
             .truncate()
@@ -832,9 +844,12 @@ fn account(s: &State, c: &Credential) -> El {
         .map(|q| q.windows.iter().filter(|w| w.known).collect())
         .unwrap_or_default();
     if windows.is_empty() {
-        let note = cap
-            .and_then(|q| q.last_error.clone())
-            .unwrap_or_else(|| "No quota data".into());
+        // Provider errors can include the credential's email or filename.
+        let note = if cap.is_some_and(|q| q.last_error.is_some()) {
+            "Quota unavailable"
+        } else {
+            "No quota data"
+        };
         return box_.child(text(note).font(sans(12.0, 460.0)).color(P.faint).wrap());
     }
     for (i, w) in windows.iter().enumerate() {
@@ -848,7 +863,7 @@ fn account(s: &State, c: &Credential) -> El {
             .gap(6.0)
             .center_y()
             .child(
-                text(w.label.clone())
+                text(fmt::public_label(&w.label).unwrap_or("Quota").to_owned())
                     .font(sans(12.0, 520.0))
                     .color(P.text_muted)
                     .truncate(),
@@ -924,7 +939,7 @@ fn key_row(s: &State, k: &ClientKey) -> El {
         None
     };
     let mut head = row().gap(8.0).center_y().child(
-        text(k.name.clone())
+        text(fmt::public_label(&k.name).unwrap_or("API key").to_owned())
             .font(sans(13.0, 600.0))
             .color(P.text)
             .truncate(),
@@ -1077,12 +1092,16 @@ fn settings(s: &State) -> El {
         .child(field("key-field", "Management key", key));
     if let Some(error) = error {
         connection = connection.child(
-            text(error)
-                .key("settings-error")
-                .font(sans(12.0, 500.0))
-                .color(P.danger_text)
-                .wrap()
-                .transition(Transition::opacity()),
+            text(
+                fmt::public_label(&error)
+                    .unwrap_or("Connection failed")
+                    .to_owned(),
+            )
+            .key("settings-error")
+            .font(sans(12.0, 500.0))
+            .color(P.danger_text)
+            .wrap()
+            .transition(Transition::opacity()),
         );
     }
     connection = connection.child(button("save", "Save", true, |s: &mut State, _| {

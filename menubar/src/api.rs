@@ -114,25 +114,20 @@ pub struct AccountClaims {
     pub chatgpt_account_id: Option<String>,
 }
 
-/// One credential (an OAuth login or an upstream key). `account` is deliberately not read:
-/// for API-key credentials it holds the secret itself.
+/// Only read the chosen display name. Filenames and project IDs can contain
+/// an email, and `account` can contain an API key.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Credential {
     #[serde(default)]
     pub auth_index: String,
     #[serde(default)]
     pub id_token: Option<AccountClaims>,
-    pub name: String,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
     #[serde(default)]
-    pub account_name: Option<String>,
-    #[serde(default)]
-    pub email: Option<String>,
-    #[serde(default)]
-    pub project_id: Option<String>,
+    account_name: Option<String>,
     #[serde(default)]
     pub disabled: bool,
     #[serde(default)]
@@ -150,23 +145,10 @@ pub struct Credential {
 }
 
 impl Credential {
-    /// The web app's label order: account name, email, project, then the file name.
-    pub fn title(&self) -> String {
-        [&self.account_name, &self.email, &self.project_id]
-            .into_iter()
-            .flatten()
-            .find(|v| !v.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| self.name.trim_end_matches(".json").to_string())
-    }
-
-    /// The email, shown under the account name when both exist.
-    pub fn subtitle(&self) -> Option<&str> {
-        let named = self
-            .account_name
+    pub fn display_name(&self) -> Option<&str> {
+        self.account_name
             .as_deref()
-            .is_some_and(|n| !n.trim().is_empty());
-        self.email.as_deref().filter(|_| named)
+            .and_then(crate::fmt::public_label)
     }
 
     pub fn provider_id(&self) -> String {
@@ -174,6 +156,7 @@ impl Credential {
             .provider
             .as_deref()
             .or(self.kind.as_deref())
+            .and_then(crate::fmt::public_label)
             .unwrap_or("unknown");
         match raw.to_lowercase().replace('_', "-").as_str() {
             "x-ai" | "grok" => "xai".into(),
@@ -399,15 +382,27 @@ mod tests {
     }
 
     #[test]
-    fn credential_titles_follow_the_web_app() {
-        let raw = r#"{"name":"codex-a.json","type":"codex","email":"a@b.c","account":"secret"}"#;
-        let c: Credential = serde_json::from_str(raw).unwrap();
-        assert_eq!(c.title(), "a@b.c");
-        assert_eq!(c.subtitle(), None);
+    fn credential_identity_uses_only_a_safe_display_name() {
+        let mut c: Credential = serde_json::from_str(
+            r#"{
+            "name":"codex-person@example.com.json", "email":"person@example.com",
+            "project_id":"private-project", "account":"secret", "type":"codex"
+        }"#,
+        )
+        .unwrap();
         assert_eq!(c.provider_id(), "codex");
-        let raw = r#"{"name":"x.json","provider":"X_AI","account_name":"Venn","email":"v@w.x"}"#;
-        let c: Credential = serde_json::from_str(raw).unwrap();
-        assert_eq!((c.title().as_str(), c.subtitle()), ("Venn", Some("v@w.x")));
-        assert_eq!(c.provider_id(), "xai");
+        assert_eq!(c.display_name(), None);
+        for name in [
+            " ",
+            "person@example.com",
+            "Work <person@example.com>",
+            "person%40example.com",
+            "person＠example.com",
+        ] {
+            c.account_name = Some(name.into());
+            assert_eq!(c.display_name(), None);
+        }
+        c.account_name = Some("  Venn  ".into());
+        assert_eq!(c.display_name(), Some("Venn"));
     }
 }

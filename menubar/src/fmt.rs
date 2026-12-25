@@ -2,6 +2,16 @@
 
 use chrono::{DateTime, Duration, Utc};
 
+/// Hide the whole label, including the local part of an embedded address.
+pub fn public_label(raw: &str) -> Option<&str> {
+    let label = raw.trim();
+    if label.is_empty() || label.contains(['@', '＠', '﹫']) || label.contains("%40") {
+        None
+    } else {
+        Some(label)
+    }
+}
+
 pub fn now_unix() -> i64 {
     Utc::now().timestamp()
 }

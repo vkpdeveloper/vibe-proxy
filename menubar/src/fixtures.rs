@@ -120,13 +120,13 @@ const CREDENTIALS: &str = r#"[
      {"id": "seven_day", "label": "Weekly", "remaining_percent": 41, "known": true, "reset_at": "2026-12-29T08:00:00Z"}
    ]},
    "recent_requests": [{"success":90,"failed":0},{"success":120,"failed":2},{"success":110,"failed":0},{"success":140,"failed":1},{"success":150,"failed":0},{"success":130,"failed":9},{"success":60,"failed":14},{"success":20,"failed":8},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0}]},
-  {"auth_index": "sample2", "name": "codex-work.json", "type": "codex", "email": "work@example.com", "status": "active",
+  {"auth_index": "sample2", "name": "codex-work@example.com.json", "type": "codex", "email": "work@example.com", "status": "active",
    "quota_capacity": {"windows": [
      {"id": "primary", "label": "5-hour", "remaining_percent": 88, "known": true, "reset_at": "2026-12-25T19:30:00Z"},
      {"id": "secondary", "label": "Weekly", "remaining_percent": 53, "known": true, "reset_at": "2026-12-30T00:00:00Z"}
    ]},
    "recent_requests": [{"success":60,"failed":0},{"success":70,"failed":0},{"success":66,"failed":1},{"success":72,"failed":0},{"success":80,"failed":0},{"success":75,"failed":0},{"success":90,"failed":0},{"success":84,"failed":2},{"success":95,"failed":0},{"success":101,"failed":0},{"success":98,"failed":0},{"success":110,"failed":1},{"success":120,"failed":0},{"success":118,"failed":0},{"success":130,"failed":0},{"success":125,"failed":0},{"success":140,"failed":3},{"success":138,"failed":0},{"success":150,"failed":0},{"success":146,"failed":0}]},
-  {"auth_index": "sample3", "name": "codex-spare.json", "type": "codex", "email": "spare@example.com", "status": "active", "disabled": true,
-   "quota_capacity": {"windows": [], "last_error": "Quota not fetched yet"},
+  {"auth_index": "sample3", "name": "codex-spare.json", "type": "codex", "account_name": "spare@example.com", "email": "spare@example.com", "status": "active", "disabled": true,
+   "quota_capacity": {"windows": [], "last_error": "Quota unavailable for spare@example.com"},
    "recent_requests": []}
 ]"#;
