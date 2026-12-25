@@ -105,7 +105,7 @@ impl State {
             now: fmt::now_unix(),
             server: TextEdit::new(&cfg.server),
             key: TextEdit::new(&cfg.key),
-            launch_at_login: false,
+            launch_at_login: shared.login(),
             show_spend: cfg.show_spend,
             raw_keys: HashMap::new(),
             revealed: None,
