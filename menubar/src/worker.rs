@@ -79,10 +79,11 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 impl Shared {
-    /// Reads the saved settings and key. `VIBE_BAR_SERVER` and `VIBE_BAR_KEY` override them, for
-    /// development.
+    /// Reads the saved settings and key. `VIBE_BAR_SERVER` and `VIBE_BAR_KEY`, when set, replace
+    /// them and are saved, so one launch with them sets the app up without typing the key.
     pub fn load(headless: bool) -> Arc<Self> {
         let mut cfg = Config::default();
+        let mut seeded = (false, false);
         if !headless {
             if let Some(saved) = settings_path().and_then(|p| std::fs::read(p).ok()) {
                 cfg = serde_json::from_slice(&saved).unwrap_or_default();
@@ -92,13 +93,15 @@ impl Shared {
             }
             if let Ok(server) = std::env::var("VIBE_BAR_SERVER") {
                 cfg.server = api::normalize_server(&server);
+                seeded.0 = true;
             }
             if let Ok(key) = std::env::var("VIBE_BAR_KEY") {
-                cfg.key = key;
+                seeded.1 = key.trim() != cfg.key;
+                cfg.key = key.trim().to_string();
             }
         }
         let login = !headless && rune::login_item::status().is_enabled();
-        Arc::new(Self {
+        let shared = Arc::new(Self {
             cfg: Mutex::new(cfg),
             signal: Mutex::default(),
             wake: Condvar::new(),
@@ -108,7 +111,11 @@ impl Shared {
             login: AtomicBool::new(login),
             last_spend: Mutex::new(None),
             headless,
-        })
+        });
+        if seeded.0 || seeded.1 {
+            shared.save(&shared.config(), seeded.1);
+        }
+        shared
     }
 
     pub fn config(&self) -> Config {
