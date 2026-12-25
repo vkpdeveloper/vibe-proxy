@@ -32,18 +32,18 @@ const APP_ID: &str = "com.vibeproxy.bar";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
-    Usage,
     Quotas,
+    Usage,
     Keys,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Usage, Tab::Quotas, Tab::Keys];
+    pub const ALL: [Tab; 3] = [Tab::Quotas, Tab::Usage, Tab::Keys];
 
     pub fn label(self) -> &'static str {
         match self {
-            Tab::Usage => "Usage",
             Tab::Quotas => "Quotas",
+            Tab::Usage => "Usage",
             Tab::Keys => "API keys",
         }
     }
@@ -95,8 +95,8 @@ impl State {
     pub fn new(shared: Arc<Shared>, me: Option<AppHandle<State>>) -> Self {
         let cfg = shared.config();
         Self {
-            tab: Tab::Usage,
-            prev_tab: Tab::Usage,
+            tab: Tab::ALL[0],
+            prev_tab: Tab::ALL[0],
             settings_open: cfg.key.is_empty(),
             snap: None,
             conn: if cfg.key.is_empty() {
