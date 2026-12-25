@@ -35,6 +35,16 @@ Nginx passes each visitor's real IP to the backend (from Cloudflare's `CF-Connec
 
 Persistent configuration, OAuth credentials, and logs live under `data/`. To change the dashboard key, update `MANAGEMENT_KEY` in `secrets.env` and recreate the `cli-proxy-api` container.
 
+## Menu bar app (macOS)
+
+`menubar/` is a macOS menu bar app that shows today's spend in the menu bar. Click it to see usage, quotas per account, and client API keys (show and copy them). It refreshes every 15 seconds while open and every minute while closed. Install or update it with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/vibe-proxy/main/menubar/install.sh | bash
+```
+
+On first launch, paste the `MANAGEMENT_KEY`. The app keeps it in the Keychain. "Open at login" is in the app's settings and its right-click menu. To build a new DMG, run `menubar/scripts/package-mac.sh` on a Mac, then attach `menubar/dist/VibeProxy-<version>.dmg` to a GitHub release (the install script picks the newest one).
+
 ### Cursor usage tracking
 
 Cursor usage is shown beside the other providers on the Quota Management page. The card separates the monthly Cursor Models and Other Models pools, plus Cursor's independent Grok Bot weekly meter and its reset when available. It is a tracker-only integration: the credential is used to read Cursor's dashboard usage and is not used to route proxy requests. The backend caches Cursor, OpenCode Go, and xAI usage snapshots every five minutes; a manual refresh remains immediate.
