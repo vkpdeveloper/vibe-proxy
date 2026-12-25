@@ -10,6 +10,7 @@ mod api;
 mod fixtures;
 mod fmt;
 mod icons;
+mod providers;
 mod theme;
 mod ui;
 mod worker;

@@ -11,7 +11,7 @@ use rune_kit::{Kit, RollingText};
 
 use crate::api::{ClientKey, Credential, Snapshot, Totals, Window};
 use crate::theme::{self, P, mono, num, sans};
-use crate::{Conn, State, Tab, fmt, icons};
+use crate::{Conn, State, Tab, fmt, icons, providers};
 
 const PAD: f32 = 14.0;
 /// Seconds between successive items' entrances when a tab opens.
@@ -607,16 +607,12 @@ fn top_models(snap: &Snapshot) -> El {
                     row()
                         .gap(8.0)
                         .center_y()
+                        .child(provider_mark(provider, 14.0))
                         .child(
                             text(model.to_string())
                                 .font(sans(12.5, 560.0))
                                 .color(P.text)
                                 .truncate(),
-                        )
-                        .child(
-                            text(provider.to_string())
-                                .font(sans(11.0, 460.0))
-                                .color(P.faint),
                         )
                         .child(spacer())
                         .child(
@@ -682,6 +678,25 @@ fn quotas(snap: &Snapshot, now: i64) -> Vec<El> {
     snap.credentials.iter().map(|c| account(c, now)).collect()
 }
 
+/// A provider's logo with its name as the tooltip, or its initial on a tile when there's no logo.
+fn provider_mark(id: &str, size: f32) -> El {
+    let (name, logo) = providers::provider(id);
+    let mark = match logo {
+        Some(logo) => el().size(size, size).center().child(icon(logo, size)),
+        None => el()
+            .size(size, size)
+            .radius(size * 0.28)
+            .center()
+            .fill(P.input)
+            .child(
+                text(name.chars().next().unwrap_or('?').to_string())
+                    .font(sans(size * 0.6, 640.0))
+                    .color(P.text_muted),
+            ),
+    };
+    mark.help(name.clone()).label(name)
+}
+
 fn badge(t: &str, color: Color) -> El {
     el().px(7.0)
         .h(18.0)
@@ -705,7 +720,7 @@ fn account(c: &Credential, now: i64) -> El {
     let mut head = row()
         .gap(8.0)
         .center_y()
-        .child(badge(&c.provider_id(), P.text_muted))
+        .child(provider_mark(&c.provider_id(), 18.0))
         .child(
             text(c.title())
                 .font(sans(13.0, 600.0))
@@ -726,15 +741,18 @@ fn account(c: &Credential, now: i64) -> El {
         .gap(10.0)
         .opacity(if c.disabled { 0.6 } else { 1.0 })
         .child(head);
-    if let Some(sub) = c.subtitle() {
-        box_ = box_.child(
-            text(sub.to_string())
-                .font(sans(11.5, 460.0))
-                .color(P.faint)
-                .truncate()
-                .mt(-6.0),
-        );
-    }
+    let (provider_name, _) = providers::provider(&c.provider_id());
+    let sub = match c.subtitle() {
+        Some(email) => format!("{provider_name} · {email}"),
+        None => provider_name,
+    };
+    box_ = box_.child(
+        text(sub)
+            .font(sans(11.5, 460.0))
+            .color(P.faint)
+            .truncate()
+            .mt(-6.0),
+    );
     let cap = c.quota_capacity.as_ref();
     let windows: Vec<&Window> = cap
         .map(|q| q.windows.iter().filter(|w| w.known).collect())
