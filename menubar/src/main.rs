@@ -11,6 +11,7 @@ mod fixtures;
 mod fmt;
 mod icons;
 mod providers;
+mod quota;
 mod theme;
 mod ui;
 mod worker;
@@ -66,6 +67,13 @@ pub enum Conn {
     Rejected(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QuotaCheck {
+    Checking,
+    Updated(i64),
+    Failed(i64),
+}
+
 pub struct State {
     pub tab: Tab,
     /// The tab before the last switch, so content slides the way the pill moves.
@@ -80,6 +88,7 @@ pub struct State {
     pub launch_at_login: bool,
     /// Refresh presses so far; the refresh icon turns once for each.
     pub spins: u32,
+    pub quota_checks: HashMap<String, QuotaCheck>,
     pub show_spend: bool,
     /// Raw client keys by id, fetched only when someone asks to see or copy one.
     pub raw_keys: HashMap<String, String>,
@@ -109,6 +118,7 @@ impl State {
             key: TextEdit::new(&cfg.key),
             launch_at_login: shared.login(),
             spins: 0,
+            quota_checks: HashMap::new(),
             show_spend: cfg.show_spend,
             raw_keys: HashMap::new(),
             revealed: None,
@@ -134,6 +144,46 @@ impl State {
         }
     }
 
+    pub fn refresh_quota(&mut self, index: &str) {
+        if matches!(self.conn, Conn::Rejected(_) | Conn::NoKey)
+            || self.quota_checks.get(index) == Some(&QuotaCheck::Checking)
+        {
+            return;
+        }
+        let Some(provider) = self
+            .snap
+            .as_ref()
+            .and_then(|s| s.credentials.iter().find(|c| c.auth_index == index))
+            .and_then(api::Credential::quota_provider)
+        else {
+            return;
+        };
+        self.quota_checks
+            .insert(index.to_owned(), QuotaCheck::Checking);
+        self.shared.request_quota(index, provider);
+    }
+
+    fn finish_quota(&mut self, index: String, result: Result<api::Capacity, api::Error>) {
+        self.now = fmt::now_unix();
+        let Some(account) = self.snap.as_mut().and_then(|s| {
+            Arc::make_mut(s)
+                .credentials
+                .iter_mut()
+                .find(|c| c.auth_index == index)
+        }) else {
+            self.quota_checks.remove(&index);
+            return;
+        };
+        let status = match result {
+            Ok(capacity) => {
+                account.quota_capacity = Some(capacity);
+                QuotaCheck::Updated(self.now)
+            }
+            Err(_) => QuotaCheck::Failed(self.now),
+        };
+        self.quota_checks.insert(index, status);
+    }
+
     pub fn save_settings(&mut self) {
         let server = api::normalize_server(&self.server.text);
         let key = self.key.text.trim().to_string();
@@ -144,6 +194,7 @@ impl State {
             Conn::Loading
         };
         self.snap = None;
+        self.quota_checks.clear();
         self.raw_keys.clear();
         self.revealed = None;
         self.settings_open = key.is_empty();

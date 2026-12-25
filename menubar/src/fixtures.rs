@@ -12,6 +12,15 @@ const AT: i64 = 1_798_210_800;
 pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("usage", |s| live(s, Tab::Usage)),
     ("quotas", |s| live(s, Tab::Quotas)),
+    ("quota-checks", |s| {
+        live(s, Tab::Quotas);
+        s.quota_checks
+            .insert("sample0".into(), crate::QuotaCheck::Checking);
+        s.quota_checks
+            .insert("sample1".into(), crate::QuotaCheck::Updated(s.now));
+        s.quota_checks
+            .insert("sample2".into(), crate::QuotaCheck::Failed(s.now));
+    }),
     ("keys", |s| live(s, Tab::Keys)),
     ("keys-revealed", |s| {
         live(s, Tab::Keys);
@@ -98,26 +107,26 @@ const KEYS: &str = r#"[
 ]"#;
 
 const CREDENTIALS: &str = r#"[
-  {"name": "claude-venn.json", "type": "claude", "account_name": "Venn", "email": "venn@example.com", "status": "active",
+  {"auth_index": "sample0", "name": "claude-venn.json", "type": "claude", "account_name": "Venn", "email": "venn@example.com", "status": "active",
    "quota_capacity": {"windows": [
      {"id": "five_hour", "label": "5-hour", "remaining_percent": 62, "known": true, "reset_at": "2026-12-25T17:10:00Z"},
      {"id": "seven_day", "label": "Weekly", "remaining_percent": 24, "known": true, "reset_at": "2026-12-28T19:00:00Z"}
    ]},
    "recent_requests": [{"success":180,"failed":1},{"success":210,"failed":0},{"success":240,"failed":3},{"success":198,"failed":0},{"success":260,"failed":2},{"success":301,"failed":0},{"success":288,"failed":4},{"success":250,"failed":0},{"success":230,"failed":1},{"success":270,"failed":0},{"success":310,"failed":2},{"success":330,"failed":0},{"success":295,"failed":0},{"success":280,"failed":6},{"success":340,"failed":0},{"success":360,"failed":1},{"success":320,"failed":0},{"success":350,"failed":2},{"success":390,"failed":0},{"success":372,"failed":3}]},
-  {"name": "claude-pulsar.json", "type": "claude", "account_name": "Pulsar", "email": "pulsar@example.com", "status": "active",
+  {"auth_index": "sample1", "name": "claude-pulsar.json", "type": "claude", "account_name": "Pulsar", "email": "pulsar@example.com", "status": "active",
    "cooldowns": [{"remaining_seconds": 840}],
    "quota_capacity": {"windows": [
      {"id": "five_hour", "label": "5-hour", "remaining_percent": 7, "known": true, "reset_at": "2026-12-25T15:52:00Z"},
      {"id": "seven_day", "label": "Weekly", "remaining_percent": 41, "known": true, "reset_at": "2026-12-29T08:00:00Z"}
    ]},
    "recent_requests": [{"success":90,"failed":0},{"success":120,"failed":2},{"success":110,"failed":0},{"success":140,"failed":1},{"success":150,"failed":0},{"success":130,"failed":9},{"success":60,"failed":14},{"success":20,"failed":8},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0},{"success":0,"failed":0}]},
-  {"name": "codex-work.json", "type": "codex", "email": "work@example.com", "status": "active",
+  {"auth_index": "sample2", "name": "codex-work.json", "type": "codex", "email": "work@example.com", "status": "active",
    "quota_capacity": {"windows": [
      {"id": "primary", "label": "5-hour", "remaining_percent": 88, "known": true, "reset_at": "2026-12-25T19:30:00Z"},
      {"id": "secondary", "label": "Weekly", "remaining_percent": 53, "known": true, "reset_at": "2026-12-30T00:00:00Z"}
    ]},
    "recent_requests": [{"success":60,"failed":0},{"success":70,"failed":0},{"success":66,"failed":1},{"success":72,"failed":0},{"success":80,"failed":0},{"success":75,"failed":0},{"success":90,"failed":0},{"success":84,"failed":2},{"success":95,"failed":0},{"success":101,"failed":0},{"success":98,"failed":0},{"success":110,"failed":1},{"success":120,"failed":0},{"success":118,"failed":0},{"success":130,"failed":0},{"success":125,"failed":0},{"success":140,"failed":3},{"success":138,"failed":0},{"success":150,"failed":0},{"success":146,"failed":0}]},
-  {"name": "codex-spare.json", "type": "codex", "email": "spare@example.com", "status": "active", "disabled": true,
+  {"auth_index": "sample3", "name": "codex-spare.json", "type": "codex", "email": "spare@example.com", "status": "active", "disabled": true,
    "quota_capacity": {"windows": [], "last_error": "Quota not fetched yet"},
    "recent_requests": []}
 ]"#;

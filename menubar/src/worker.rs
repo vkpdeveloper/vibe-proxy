@@ -2,6 +2,7 @@
 //!
 //! Settings live in a small JSON file; the management key lives in the system keychain.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -12,7 +13,7 @@ use rune::{AppHandle, Tray};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{self, Error};
-use crate::{Conn, State, fmt};
+use crate::{Conn, State, fmt, quota::Provider};
 
 pub const DEFAULT_SERVER: &str = "https://lame-proxy.ordinity.com";
 const KEYCHAIN_SERVICE: &str = "com.vibeproxy.bar";
@@ -42,8 +43,8 @@ impl Default for Config {
 
 #[derive(Default)]
 struct Signal {
-    /// Bumped by every kick, so a waiting refresh loop knows to go now.
-    kicks: u64,
+    refresh: bool,
+    quotas: VecDeque<(String, Provider)>,
     /// Bumped when the server or key changes: results fetched under an older one are dropped,
     /// and a rejection only holds for the generation it happened in.
     generation: u64,
@@ -154,6 +155,7 @@ impl Shared {
         };
         {
             let mut sig = lock(&self.signal);
+            sig.quotas.clear();
             sig.generation += 1;
             sig.rejected = None;
         }
@@ -187,7 +189,14 @@ impl Shared {
     }
 
     pub fn kick(&self) {
-        lock(&self.signal).kicks += 1;
+        lock(&self.signal).refresh = true;
+        self.wake.notify_all();
+    }
+
+    pub fn request_quota(&self, index: &str, provider: Provider) {
+        lock(&self.signal)
+            .quotas
+            .push_back((index.to_owned(), provider));
         self.wake.notify_all();
     }
 
@@ -244,15 +253,22 @@ impl Shared {
         }
     }
 
-    /// Waits until `every` passes or something kicks, ticking the panel's clock meanwhile.
-    fn wait(&self, every: Duration, handle: &AppHandle<State>) {
-        let deadline = Instant::now() + every;
+    // Serve manual checks between polls on the same worker. This keeps a slow
+    // dashboard reply from replacing a newer, manually refreshed quota.
+    fn next(
+        &self,
+        deadline: Instant,
+        handle: &AppHandle<State>,
+    ) -> (u64, Option<(String, Provider)>) {
         let mut sig = lock(&self.signal);
-        let start = sig.kicks;
         loop {
             let now = Instant::now();
-            if sig.kicks != start || now >= deadline {
-                return;
+            if sig.refresh || now >= deadline {
+                sig.refresh = false;
+                return (sig.generation, None);
+            }
+            if let Some(index) = sig.quotas.pop_front() {
+                return (sig.generation, Some(index));
             }
             let step = CLOCK_EVERY.min(deadline - now);
             sig = self
@@ -260,7 +276,7 @@ impl Shared {
                 .wait_timeout(sig, step)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
-            if sig.kicks == start && self.visible.load(Ordering::Relaxed) {
+            if self.visible.load(Ordering::Relaxed) {
                 handle.update(|s, _| s.now = fmt::now_unix());
             }
         }
@@ -272,53 +288,96 @@ pub fn spawn(shared: Arc<Shared>, handle: AppHandle<State>) {
     std::thread::Builder::new()
         .name("vibe-bar-refresh".into())
         .spawn(move || {
+            let mut deadline = Instant::now();
             loop {
-                refresh_once(&shared, &handle);
-                let every = if shared.visible.load(Ordering::Relaxed) {
-                    OPEN_EVERY
-                } else {
-                    CLOSED_EVERY
-                };
-                shared.wait(every, &handle);
+                let (generation, account) = shared.next(deadline, &handle);
+                let full = account.is_none();
+                refresh_once(&shared, &handle, generation, account);
+                if full {
+                    deadline = Instant::now()
+                        + if shared.visible.load(Ordering::Relaxed) {
+                            OPEN_EVERY
+                        } else {
+                            CLOSED_EVERY
+                        };
+                }
             }
         })
         .expect("spawn refresh thread");
 }
 
-fn refresh_once(shared: &Shared, handle: &AppHandle<State>) {
+fn refresh_once(
+    shared: &Shared,
+    handle: &AppHandle<State>,
+    generation: u64,
+    account: Option<(String, Provider)>,
+) {
     let cfg = shared.config();
-    let generation = {
+    {
         let sig = lock(&shared.signal);
-        if cfg.key.is_empty() || sig.rejected == Some(sig.generation) {
+        if cfg.key.is_empty() || sig.generation != generation || sig.rejected == Some(generation) {
             return;
         }
-        sig.generation
+    }
+    let client = api::Client::new(&cfg.server, &cfg.key);
+    let result = if let Some((index, provider)) = account {
+        match client.refresh_quota(&index, &provider) {
+            Err(err @ (Error::Unauthorized | Error::Banned)) => Err(err),
+            quota => {
+                handle.update(move |s, _| {
+                    if lock(&s.shared.signal).generation == generation {
+                        s.finish_quota(index, quota);
+                    }
+                });
+                return;
+            }
+        }
+    } else {
+        client.snapshot(&fmt::utc_day(0), &fmt::utc_day(-6))
     };
-    let result =
-        api::Client::new(&cfg.server, &cfg.key).snapshot(&fmt::utc_day(0), &fmt::utc_day(-6));
     let mut sig = lock(&shared.signal);
     if sig.generation != generation {
         return;
     }
     match result {
-        Ok(snap) => {
+        Ok(mut snap) => {
             drop(sig);
             *lock(&shared.last_spend) = Some(snap.today.totals.estimated_usd);
             shared.update_title();
-            let snap = Arc::new(snap);
             handle.update(move |s, _| {
+                if lock(&s.shared.signal).generation != generation {
+                    return;
+                }
+                let previous = s
+                    .snap
+                    .as_deref()
+                    .map(|old| {
+                        old.credentials
+                            .iter()
+                            .map(|c| (c.auth_index.as_str(), c))
+                            .collect::<std::collections::HashMap<_, _>>()
+                    })
+                    .unwrap_or_default();
+                for c in &mut snap.credentials {
+                    c.use_latest_quota(previous.get(c.auth_index.as_str()).copied());
+                }
                 s.now = snap.at;
-                s.snap = Some(snap);
+                s.snap = Some(Arc::new(snap));
                 s.conn = Conn::Live;
             });
         }
         Err(err @ (Error::Unauthorized | Error::Banned)) => {
             sig.rejected = Some(generation);
+            sig.quotas.clear();
             drop(sig);
             *lock(&shared.last_spend) = None;
             shared.update_title();
             let msg = err.to_string();
             handle.update(move |s, _| {
+                if lock(&s.shared.signal).generation != generation {
+                    return;
+                }
+                s.quota_checks.clear();
                 s.conn = Conn::Rejected(msg);
                 s.settings_open = true;
             });
@@ -326,7 +385,50 @@ fn refresh_once(shared: &Shared, handle: &AppHandle<State>) {
         Err(err) => {
             drop(sig);
             let msg = err.to_string();
-            handle.update(move |s, _| s.conn = Conn::Failed(msg));
+            handle.update(move |s, _| {
+                if lock(&s.shared.signal).generation == generation {
+                    s.conn = Conn::Failed(msg);
+                }
+            });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{QuotaCheck, fixtures};
+
+    #[test]
+    fn quota_refresh_is_scoped_and_preserves_last_good_data() {
+        let shared = Shared::load(true);
+        let mut state = State::new(shared.clone(), None);
+        let mut snap = fixtures::snapshot();
+        let index = snap.credentials[1].auth_index.clone();
+        let mut updated = snap.credentials[1].quota_capacity.clone().unwrap();
+        updated.windows[0].remaining_percent = 45.0;
+        snap.credentials.swap(0, 1);
+        state.snap = Some(Arc::new(snap));
+        state.conn = Conn::Live;
+
+        state.refresh_quota(&index);
+        state.refresh_quota(&index);
+        assert_eq!(lock(&shared.signal).quotas.len(), 1);
+        assert_eq!(state.quota_checks[&index], QuotaCheck::Checking);
+        state.finish_quota(index.clone(), Ok(updated));
+        assert!(matches!(state.quota_checks[&index], QuotaCheck::Updated(_)));
+
+        state.refresh_quota(&index);
+        state.finish_quota(index.clone(), Err(Error::Other("offline".into())));
+        assert!(matches!(state.quota_checks[&index], QuotaCheck::Failed(_)));
+        let accounts = &state.snap.as_ref().unwrap().credentials;
+        let remaining =
+            |i: usize| accounts[i].quota_capacity.as_ref().unwrap().windows[0].remaining_percent;
+        assert_eq!(remaining(0), 45.0);
+        assert_eq!(remaining(1), 62.0);
+        assert_eq!(state.conn, Conn::Live);
+        state.save_settings();
+        assert!(lock(&shared.signal).quotas.is_empty());
+        assert!(state.quota_checks.is_empty());
     }
 }

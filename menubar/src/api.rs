@@ -88,6 +88,8 @@ pub struct Window {
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Capacity {
     #[serde(default)]
+    pub fetched_at: Option<String>,
+    #[serde(default)]
     pub windows: Vec<Window>,
     #[serde(default)]
     pub last_error: Option<String>,
@@ -107,10 +109,19 @@ pub struct Cooldown {
     pub remaining_seconds: Option<f64>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct AccountClaims {
+    pub chatgpt_account_id: Option<String>,
+}
+
 /// One credential (an OAuth login or an upstream key). `account` is deliberately not read:
 /// for API-key credentials it holds the secret itself.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Credential {
+    #[serde(default)]
+    pub auth_index: String,
+    #[serde(default)]
+    pub id_token: Option<AccountClaims>,
     pub name: String,
     #[serde(default)]
     pub provider: Option<String>,
@@ -130,6 +141,8 @@ pub struct Credential {
     pub status: String,
     #[serde(default)]
     pub quota_capacity: Option<Capacity>,
+    #[serde(default)]
+    pub quota_details: serde_json::Value,
     #[serde(default)]
     pub recent_requests: Vec<Bucket>,
     #[serde(default)]
@@ -248,12 +261,40 @@ impl Client {
         path: &str,
     ) -> Result<(T, Option<String>), Error> {
         let url = format!("{}{PREFIX}{path}", self.base);
-        let mut resp = self
+        let resp = self
             .agent
             .get(&url)
             .header("Authorization", format!("Bearer {}", self.key))
             .call()
             .map_err(|e| Error::Other(format!("Can't reach the server ({e})")))?;
+        Self::decode(path, resp)
+    }
+
+    pub fn refresh_quota(
+        &self,
+        index: &str,
+        provider: &crate::quota::Provider,
+    ) -> Result<Capacity, Error> {
+        #[derive(Deserialize)]
+        struct RelayResponse {
+            status_code: u16,
+            body: String,
+        }
+        let path = "/requests/api-call";
+        let resp = self
+            .agent
+            .post(format!("{}{PREFIX}{path}", self.base))
+            .header("Authorization", format!("Bearer {}", self.key))
+            .send_json(provider.request(index))
+            .map_err(|e| Error::Other(format!("Can't reach the server ({e})")))?;
+        let (reply, _) = Self::decode::<RelayResponse>(path, resp)?;
+        provider.capacity(reply.status_code, &reply.body)
+    }
+
+    fn decode<T: serde::de::DeserializeOwned>(
+        path: &str,
+        mut resp: ureq::http::Response<ureq::Body>,
+    ) -> Result<(T, Option<String>), Error> {
         match resp.status().as_u16() {
             200..=299 => {}
             401 => return Err(Error::Unauthorized),

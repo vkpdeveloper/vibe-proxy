@@ -1,4 +1,4 @@
-//! The panel: a header, three tabs (usage, quotas, API keys), settings, and a status footer.
+//! The panel: a header, three tabs (quotas, usage, API keys), settings, and a status footer.
 //!
 //! Styling follows the Management Center: black surfaces, 1px borders, one bordered box per
 //! list, 4px meters, violet only for the selected thing.
@@ -11,7 +11,7 @@ use rune_kit::{Kit, RollingText};
 
 use crate::api::{ClientKey, Credential, Snapshot, Totals, Window};
 use crate::theme::{self, P, mono, num, sans};
-use crate::{Conn, State, Tab, fmt, icons, providers};
+use crate::{Conn, QuotaCheck, State, Tab, fmt, icons, providers};
 
 const PAD: f32 = 14.0;
 /// Seconds between successive items' entrances when a tab opens.
@@ -233,7 +233,7 @@ fn tab_body(s: &State) -> El {
     };
     let items = match s.tab {
         Tab::Usage => usage(snap),
-        Tab::Quotas => quotas(snap, s.now),
+        Tab::Quotas => quotas(s, snap),
         Tab::Keys => keys(s, snap),
     };
     // Content slides in from the side the pill moved toward; the old tab fades out in place.
@@ -261,7 +261,7 @@ fn tab_body(s: &State) -> El {
     }
     col().grow(1.0).min_h(0.0).child(tabs(s)).child(
         col()
-            .key("scroll")
+            .key(format!("scroll-{:?}", s.tab))
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
@@ -676,7 +676,7 @@ fn meter(key: &str, frac: f32, color: Color, delay: f32) -> El {
 
 // ---------------------------------------------------------------- quotas
 
-fn quotas(snap: &Snapshot, now: i64) -> Vec<El> {
+fn quotas(s: &State, snap: &Snapshot) -> Vec<El> {
     if snap.credentials.is_empty() {
         return vec![
             text("No accounts yet")
@@ -686,7 +686,7 @@ fn quotas(snap: &Snapshot, now: i64) -> Vec<El> {
                 .self_center(),
         ];
     }
-    snap.credentials.iter().map(|c| account(c, now)).collect()
+    snap.credentials.iter().map(|c| account(s, c)).collect()
 }
 
 /// A provider's logo with its name as the tooltip, or its initial on a tile when there's no logo.
@@ -717,7 +717,13 @@ fn badge(t: &str, color: Color) -> El {
         .child(text(t.to_string()).font(sans(10.5, 600.0)).color(color))
 }
 
-fn account(c: &Credential, now: i64) -> El {
+fn account(s: &State, c: &Credential) -> El {
+    let now = s.now;
+    let id = if c.auth_index.is_empty() {
+        &c.name
+    } else {
+        &c.auth_index
+    };
     let status = if c.disabled {
         Some(badge("Disabled", P.faint))
     } else if c.has_problem() {
@@ -741,13 +747,70 @@ fn account(c: &Credential, now: i64) -> El {
     if let Some(status) = status {
         head = head.child(status);
     }
-    head = head.child(spacer()).child(
-        text(format!("{} in 3h", fmt::count(recent)))
-            .font(num(11.0, 460.0))
-            .color(P.faint),
-    );
+    let check = s.quota_checks.get(id).copied();
+    let checking = check == Some(QuotaCheck::Checking);
+    let failed = matches!(check, Some(QuotaCheck::Failed(at)) if now - at < 10);
+    let updated = matches!(check, Some(QuotaCheck::Updated(at)) if now - at < 4);
+    let (info, color) = if checking {
+        ("Checking".into(), P.text_muted)
+    } else if failed {
+        ("Failed".into(), P.danger_text)
+    } else {
+        (format!("{} in 3h", fmt::count(recent)), P.faint)
+    };
+    head = head
+        .child(spacer())
+        .child(text(info).font(num(11.0, 460.0)).color(color));
+    if c.quota_provider().is_some() {
+        let index = c.auth_index.clone();
+        let mut help = if failed {
+            "Refresh failed. Click to retry.".to_string()
+        } else {
+            format!("Refresh quota for {}", c.title())
+        };
+        if let Some(at) = c.quota_capacity.as_ref().and_then(|q| q.timestamp()) {
+            help.push_str(&format!(" · Updated {}", fmt::ago(at, now)));
+        }
+        let glyph = if updated {
+            &icons::TICK02
+        } else {
+            &icons::REFRESH01
+        };
+        let tint = if updated {
+            P.success
+        } else if failed {
+            P.danger_text
+        } else if checking {
+            P.primary
+        } else {
+            P.text_muted
+        };
+        head = head.child(
+            el().key(format!("refresh-quota-{id}"))
+                .size(24.0, 24.0)
+                .min_w(24.0)
+                .my(-3.0)
+                .mr(-5.0)
+                .center()
+                .radius(6.0)
+                .hover(P.secondary)
+                .role("button")
+                .label(help.clone())
+                .help(help)
+                .disabled(checking)
+                .focusable(true)
+                .child(
+                    icon(glyph, 14.0)
+                        .key(format!("quota-glyph-{id}-{updated}"))
+                        .color(tint)
+                        .rotate(if checking { std::f32::consts::TAU } else { 0.0 })
+                        .rotate_motion(theme::TURN),
+                )
+                .on_press(move |s: &mut State| s.refresh_quota(&index)),
+        );
+    }
 
-    let mut box_ = card(format!("acct-{}", c.name))
+    let mut box_ = card(format!("acct-{id}"))
         .padding(PAD)
         .gap(10.0)
         .opacity(if c.disabled { 0.6 } else { 1.0 })
@@ -801,11 +864,11 @@ fn account(c: &Credential, now: i64) -> El {
         );
         box_ = box_.child(
             col()
-                .key(format!("win-{}-{}", c.name, w.id))
+                .key(format!("win-{id}-{}", w.id))
                 .gap(6.0)
                 .child(line)
                 .child(meter(
-                    &format!("q-{}-{}", c.name, w.id),
+                    &format!("q-{id}-{}", w.id),
                     (left / 100.0) as f32,
                     theme::remaining_color(left),
                     0.12 + i as f32 * 0.05,
