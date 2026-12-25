@@ -50,6 +50,8 @@ pub static P: LazyLock<Palette> = LazyLock::new(|| Palette {
 pub const DATA: Spring = Spring::new(0.45, 0.0);
 pub const GLIDE: Spring = motion::GLIDE;
 pub const POP: Spring = Spring::new(0.32, 0.12);
+/// One full turn of the refresh icon: quick, with a little settle at the end.
+pub const TURN: Spring = Spring::new(0.7, 0.12);
 
 pub const SANS: &str = "Mona Sans";
 pub const MONO: &str = "Fragment Mono";

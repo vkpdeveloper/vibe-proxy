@@ -52,6 +52,7 @@ fn header(s: &State) -> El {
             &icons::ARROW_LEFT01,
             "Back",
             |s: &mut State, _| s.settings_open = false,
+            0,
         ));
     }
     bar = bar
@@ -66,12 +67,14 @@ fn header(s: &State) -> El {
                 &icons::REFRESH01,
                 "Refresh",
                 |s: &mut State, _| s.refresh(),
+                s.spins,
             ))
             .child(icon_button(
                 "dashboard",
                 &icons::LINK_SQUARE02,
                 "Open dashboard",
                 |s: &mut State, tx| s.open_dashboard(tx),
+                0,
             ));
     }
     bar.child(icon_button(
@@ -84,6 +87,7 @@ fn header(s: &State) -> El {
             }
             s.settings_open = !s.settings_open;
         },
+        0,
     ))
 }
 
@@ -108,6 +112,7 @@ fn icon_button(
     glyph: &'static Icon,
     label: &'static str,
     on: fn(&mut State, &mut Tx),
+    turns: u32,
 ) -> El {
     el().key(key)
         .size(28.0, 28.0)
@@ -118,7 +123,13 @@ fn icon_button(
         .label(label)
         .help(label)
         .focusable(true)
-        .child(icon(glyph, 16.0).color(P.text_muted))
+        .child(
+            icon(glyph, 16.0)
+                .key(format!("{key}-glyph"))
+                .color(P.text_muted)
+                .rotate(turns as f32 * std::f32::consts::TAU)
+                .rotate_motion(theme::TURN),
+        )
         .on_press(on)
 }
 
@@ -194,7 +205,7 @@ fn footer(s: &State) -> El {
         .snap
         .as_ref()
         .and_then(|snap| snap.version.clone())
-        .map(|v| format!("v{}", v.trim_start_matches('v')));
+        .map(|v| fmt::version(&v));
     let mut bar = row()
         .key("footer")
         .h(34.0)

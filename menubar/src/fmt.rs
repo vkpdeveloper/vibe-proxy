@@ -100,9 +100,26 @@ pub fn weekday(date: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The server version for the footer: "v6.9.41" for releases, as-is for local builds ("dev").
+pub fn version(raw: &str) -> String {
+    let v = raw.trim_start_matches('v');
+    if v.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("v{v}")
+    } else {
+        v.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions() {
+        assert_eq!(version("6.9.41"), "v6.9.41");
+        assert_eq!(version("v6.9.41"), "v6.9.41");
+        assert_eq!(version("dev"), "dev");
+    }
 
     #[test]
     fn money_stays_short() {

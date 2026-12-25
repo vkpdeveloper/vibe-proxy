@@ -78,6 +78,8 @@ pub struct State {
     pub server: TextEdit,
     pub key: TextEdit,
     pub launch_at_login: bool,
+    /// Refresh presses so far; the refresh icon turns once for each.
+    pub spins: u32,
     pub show_spend: bool,
     /// Raw client keys by id, fetched only when someone asks to see or copy one.
     pub raw_keys: HashMap<String, String>,
@@ -106,6 +108,7 @@ impl State {
             server: TextEdit::new(&cfg.server),
             key: TextEdit::new(&cfg.key),
             launch_at_login: shared.login(),
+            spins: 0,
             show_spend: cfg.show_spend,
             raw_keys: HashMap::new(),
             revealed: None,
@@ -126,6 +129,7 @@ impl State {
 
     pub fn refresh(&mut self) {
         if !matches!(self.conn, Conn::Rejected(_) | Conn::NoKey) {
+            self.spins += 1;
             self.shared.kick();
         }
     }
