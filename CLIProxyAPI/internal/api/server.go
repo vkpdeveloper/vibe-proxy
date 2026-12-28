@@ -383,6 +383,12 @@ func (s *Server) Start() error {
 	httpErrCh := make(chan error, 1)
 	acceptErrCh := make(chan error, 1)
 
+	if s.usageStore != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s.usageStore.StartPricingUpdater(ctx)
+	}
+
 	go func() {
 		httpErrCh <- s.server.Serve(httpListener)
 	}()

@@ -44,16 +44,21 @@ type PricingRule struct {
 	CacheWritePerMillion  float64 `json:"cache_write_per_million"`
 	// CacheWrite1hPerMillion prices one-hour cache writes when the provider
 	// bills them above the default (five-minute) write rate.
-	CacheWrite1hPerMillion     float64 `json:"cache_write_1h_per_million,omitempty"`
-	OutputPerMillion           float64 `json:"output_per_million"`
-	LongContextThreshold       int64   `json:"long_context_threshold,omitempty"`
-	LongInputPerMillion        float64 `json:"long_input_per_million,omitempty"`
-	LongCachedInputPerMillion  float64 `json:"long_cached_input_per_million,omitempty"`
-	LongCacheWritePerMillion   float64 `json:"long_cache_write_per_million,omitempty"`
-	LongCacheWrite1hPerMillion float64 `json:"long_cache_write_1h_per_million,omitempty"`
-	LongOutputPerMillion       float64 `json:"long_output_per_million,omitempty"`
-	CacheAccounting            string  `json:"cache_accounting,omitempty"`
-	SourceURL                  string  `json:"source_url,omitempty"`
+	CacheWrite1hPerMillion      float64            `json:"cache_write_1h_per_million,omitempty"`
+	CacheWrite12hPerMillion     float64            `json:"cache_write_12h_per_million,omitempty"`
+	ImageInputPerMillion        float64            `json:"image_input_per_million,omitempty"`
+	CachedImagePerMillion       float64            `json:"cached_image_per_million,omitempty"`
+	OutputPerMillion            float64            `json:"output_per_million"`
+	LongContextThreshold        int64              `json:"long_context_threshold,omitempty"`
+	LongInputPerMillion         float64            `json:"long_input_per_million,omitempty"`
+	LongCachedInputPerMillion   float64            `json:"long_cached_input_per_million,omitempty"`
+	LongCacheWritePerMillion    float64            `json:"long_cache_write_per_million,omitempty"`
+	LongCacheWrite1hPerMillion  float64            `json:"long_cache_write_1h_per_million,omitempty"`
+	LongCacheWrite12hPerMillion float64            `json:"long_cache_write_12h_per_million,omitempty"`
+	LongOutputPerMillion        float64            `json:"long_output_per_million,omitempty"`
+	TierMultipliers             map[string]float64 `json:"tier_multipliers,omitempty"`
+	CacheAccounting             string             `json:"cache_accounting,omitempty"`
+	SourceURL                   string             `json:"source_url,omitempty"`
 }
 
 type TokenDetail struct {
@@ -63,10 +68,12 @@ type TokenDetail struct {
 	CachedTokens        int64 `json:"cached_tokens"`
 	CacheReadTokens     int64 `json:"cache_read_tokens"`
 	CacheCreationTokens int64 `json:"cache_creation_tokens"`
-	// CacheCreation1hTokens is the part of CacheCreationTokens written with a
-	// one-hour TTL.
-	CacheCreation1hTokens int64 `json:"cache_creation_1h_tokens,omitempty"`
-	TotalTokens           int64 `json:"total_tokens"`
+	// Duration-specific write counts are subsets of CacheCreationTokens.
+	CacheCreation1hTokens  int64 `json:"cache_creation_1h_tokens,omitempty"`
+	CacheCreation12hTokens int64 `json:"cache_creation_12h_tokens,omitempty"`
+	ImageInputTokens       int64 `json:"image_input_tokens,omitempty"`
+	CachedImageTokens      int64 `json:"cached_image_tokens,omitempty"`
+	TotalTokens            int64 `json:"total_tokens"`
 }
 
 type CostDetail struct {
@@ -116,6 +123,7 @@ type Store struct {
 	events          []Event
 	ids             map[string]struct{}
 	catalog         PricingCatalog
+	modelsDev       modelsDevPricing
 	coverage        HistoricalCoverage
 	clientKeyLabels map[string]string
 	enabled         atomic.Bool
@@ -146,6 +154,7 @@ func NewStore(dir, logDir string, enabled bool) (*Store, error) {
 	if errCatalog := json.Unmarshal(defaultPricingJSON, &store.catalog); errCatalog != nil {
 		return nil, fmt.Errorf("load embedded usage pricing: %w", errCatalog)
 	}
+	store.loadCachedPricing()
 	if errLoad := store.load(); errLoad != nil {
 		return nil, errLoad
 	}
@@ -193,6 +202,15 @@ func (s *Store) eventFromRecord(ctx context.Context, record coreusage.Record) Ev
 	if record.Detail.CacheCreation1hTokens != nil {
 		tokens.CacheCreation1hTokens = min(max(*record.Detail.CacheCreation1hTokens, 0), tokens.CacheCreationTokens)
 	}
+	if record.Detail.CacheCreation12hTokens != nil {
+		tokens.CacheCreation12hTokens = min(max(*record.Detail.CacheCreation12hTokens, 0), tokens.CacheCreationTokens)
+	}
+	if record.Detail.ImageInputTokens != nil {
+		tokens.ImageInputTokens = *record.Detail.ImageInputTokens
+	}
+	if record.Detail.CachedImageTokens != nil {
+		tokens.CachedImageTokens = *record.Detail.CachedImageTokens
+	}
 	if tokens.TotalTokens == 0 {
 		tokens.TotalTokens = tokens.InputTokens + tokens.OutputTokens + tokens.ReasoningTokens + tokens.CacheReadTokens + tokens.CacheCreationTokens
 	}
@@ -219,7 +237,6 @@ func (s *Store) eventFromRecord(ctx context.Context, record coreusage.Record) Ev
 		Origin:          "live",
 	}
 	event.ID = eventFingerprint(event)
-	event.Cost = s.price(event)
 	return event
 }
 
@@ -232,6 +249,8 @@ func (s *Store) append(event Event) error {
 	if _, exists := s.ids[event.ID]; exists {
 		return nil
 	}
+	// Price under the same lock as catalog updates so an append cannot miss a refresh.
+	event.Cost = s.price(event)
 	raw, errMarshal := json.Marshal(event)
 	if errMarshal != nil {
 		return fmt.Errorf("marshal usage event: %w", errMarshal)
@@ -330,14 +349,27 @@ func (s *Store) price(event Event) CostDetail {
 	if !ok {
 		return CostDetail{}
 	}
+	return priceWithRule(event, rule)
+}
+
+func priceWithRule(event Event, rule PricingRule) CostDetail {
 	inputRate := rule.InputPerMillion
 	cachedRate := rule.CachedInputPerMillion
 	writeRate := rule.CacheWritePerMillion
 	write1hRate := fallbackRate(rule.CacheWrite1hPerMillion, writeRate)
+	write12hRate := fallbackRate(rule.CacheWrite12hPerMillion, writeRate)
 	outputRate := rule.OutputPerMillion
-	contextTokens := event.Tokens.InputTokens
+	regularInput := event.Tokens.InputTokens
+	cacheRead := event.Tokens.CacheReadTokens
+	if cacheRead == 0 {
+		cacheRead = event.Tokens.CachedTokens
+	}
+	cacheWrite := event.Tokens.CacheCreationTokens
+	contextTokens := regularInput
 	if strings.EqualFold(rule.CacheAccounting, "separate") {
-		contextTokens += event.Tokens.CacheReadTokens + event.Tokens.CacheCreationTokens
+		contextTokens += cacheRead + cacheWrite
+	} else {
+		regularInput = max(regularInput-cacheRead-cacheWrite, 0)
 	}
 	longContext := rule.LongContextThreshold > 0 && contextTokens > rule.LongContextThreshold
 	if longContext {
@@ -345,36 +377,30 @@ func (s *Store) price(event Event) CostDetail {
 		cachedRate = fallbackRate(rule.LongCachedInputPerMillion, cachedRate)
 		writeRate = fallbackRate(rule.LongCacheWritePerMillion, writeRate)
 		write1hRate = fallbackRate(rule.LongCacheWrite1hPerMillion, writeRate)
+		write12hRate = fallbackRate(rule.LongCacheWrite12hPerMillion, writeRate)
 		outputRate = fallbackRate(rule.LongOutputPerMillion, outputRate)
-	}
-
-	regularInput := event.Tokens.InputTokens
-	cacheRead := event.Tokens.CacheReadTokens
-	cacheWrite := event.Tokens.CacheCreationTokens
-	if strings.EqualFold(rule.CacheAccounting, "separate") {
-		if cacheRead == 0 {
-			cacheRead = event.Tokens.CachedTokens
-		}
-	} else {
-		if cacheRead == 0 {
-			cacheRead = event.Tokens.CachedTokens
-		}
-		includedCache := cacheRead + cacheWrite
-		if includedCache > regularInput {
-			includedCache = regularInput
-		}
-		regularInput -= includedCache
 	}
 
 	billableOutput := event.Tokens.OutputTokens
 	if event.Tokens.ReasoningTokens > 0 && event.Tokens.TotalTokens >= event.Tokens.InputTokens+event.Tokens.OutputTokens+event.Tokens.ReasoningTokens {
 		billableOutput += event.Tokens.ReasoningTokens
 	}
-	multiplier := serviceTierMultiplier(event.ServiceTier, event.Model)
+	multiplier := serviceTierMultiplier(event.ServiceTier, rule)
+	var imageInput, cachedImage int64
+	if rule.ImageInputPerMillion > 0 {
+		cachedImage = min(max(event.Tokens.CachedImageTokens, 0), cacheRead)
+		imageInput = min(max(event.Tokens.ImageInputTokens-cachedImage, 0), regularInput)
+	}
+	oneHour := min(event.Tokens.CacheCreation1hTokens, cacheWrite)
+	twelveHour := min(event.Tokens.CacheCreation12hTokens, cacheWrite-oneHour)
+	inputUSD := perMillionCost(regularInput-imageInput, inputRate) + perMillionCost(imageInput, rule.ImageInputPerMillion)
+	cachedUSD := perMillionCost(cacheRead-cachedImage, cachedRate) + perMillionCost(cachedImage, rule.CachedImagePerMillion)
+	writeUSD := perMillionCost(cacheWrite-oneHour-twelveHour, writeRate) +
+		perMillionCost(oneHour, write1hRate) + perMillionCost(twelveHour, write12hRate)
 	cost := CostDetail{
-		InputUSD:       perMillionCost(regularInput, inputRate) * multiplier,
-		CachedInputUSD: perMillionCost(cacheRead, cachedRate) * multiplier,
-		CacheWriteUSD:  cacheWriteCost(cacheWrite, event.Tokens.CacheCreation1hTokens, writeRate, write1hRate) * multiplier,
+		InputUSD:       inputUSD * multiplier,
+		CachedInputUSD: cachedUSD * multiplier,
+		CacheWriteUSD:  writeUSD * multiplier,
 		OutputUSD:      perMillionCost(billableOutput, outputRate) * multiplier,
 		Priced:         true,
 		RuleID:         rule.ID,
@@ -387,7 +413,10 @@ func (s *Store) price(event Event) CostDetail {
 }
 
 func (s *Store) matchRule(provider, model string) (PricingRule, bool) {
-	model = strings.ToLower(strings.TrimSpace(model))
+	model = pricingModelID(model)
+	if rule, ok := s.modelsDev.Rules[model]; ok {
+		return rule, true
+	}
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	bestScore := -1
 	var best PricingRule
@@ -427,13 +456,6 @@ func fallbackRate(value, fallback float64) float64 {
 	return fallback
 }
 
-// cacheWriteCost prices the one-hour part of a cache write at its own rate and
-// the rest at the default write rate.
-func cacheWriteCost(total, oneHour int64, rate, oneHourRate float64) float64 {
-	oneHour = min(oneHour, total)
-	return perMillionCost(total-oneHour, rate) + perMillionCost(oneHour, oneHourRate)
-}
-
 func perMillionCost(tokens int64, rate float64) float64 {
 	if tokens <= 0 || rate <= 0 {
 		return 0
@@ -441,12 +463,16 @@ func perMillionCost(tokens int64, rate float64) float64 {
 	return float64(tokens) * rate / 1_000_000
 }
 
-func serviceTierMultiplier(tier, model string) float64 {
-	model = strings.ToLower(strings.TrimSpace(model))
+func serviceTierMultiplier(tier string, rule PricingRule) float64 {
+	tier = strings.ToLower(strings.TrimSpace(tier))
+	if rule.TierMultipliers != nil {
+		return fallbackRate(rule.TierMultipliers[tier], 1)
+	}
+	model := rule.Model
 	if !strings.HasPrefix(model, "gpt-") && !strings.HasPrefix(model, "o1") && !strings.HasPrefix(model, "o3") && !strings.HasPrefix(model, "o4") {
 		return 1
 	}
-	switch strings.ToLower(strings.TrimSpace(tier)) {
+	switch tier {
 	case "batch", "flex":
 		return 0.5
 	case "priority":
@@ -530,7 +556,7 @@ func (s *Store) CatalogInfo() (currency, asOf string, rules int) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.catalog.Currency, s.catalog.AsOf, len(s.catalog.Rules)
+	return s.catalog.Currency, max(s.catalog.AsOf, s.modelsDev.AsOf), len(s.catalog.Rules) + len(s.modelsDev.Rules)
 }
 
 func (s *Store) Coverage() HistoricalCoverage {

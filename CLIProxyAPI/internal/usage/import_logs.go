@@ -124,7 +124,6 @@ func (s *Store) eventFromDetailedLog(name string, raw []byte) (Event, bool) {
 		ServiceTier: "default",
 	}
 	event.ID = eventFingerprint(event)
-	event.Cost = s.price(event)
 	return event, true
 }
 
@@ -184,10 +183,16 @@ func tokensFromJSON(raw []byte) TokenDetail {
 		reasoning := firstInt(node, "reasoning_tokens", "thoughtsTokenCount", "total_thought_tokens", "output_tokens_details.reasoning_tokens", "completion_tokens_details.reasoning_tokens")
 		cached := firstInt(node, "cached_tokens", "cachedContentTokenCount", "total_cached_tokens", "input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens")
 		read := firstInt(node, "cache_read_input_tokens", "cache_read_tokens")
-		write := firstInt(node, "cache_creation_input_tokens", "cache_creation_tokens", "input_tokens_details.cache_write_tokens")
-		writeOneHour := min(firstInt(node, "cache_creation.ephemeral_1h_input_tokens"), write)
-		total := firstInt(node, "total_tokens", "totalTokenCount")
-		return TokenDetail{InputTokens: input, OutputTokens: output, ReasoningTokens: reasoning, CachedTokens: cached, CacheReadTokens: read, CacheCreationTokens: write, CacheCreation1hTokens: writeOneHour, TotalTokens: total}
+		write := firstInt(node, "cache_creation_input_tokens", "cache_creation_tokens", "input_tokens_details.cache_write_tokens", "prompt_tokens_details.cache_write_tokens")
+		return TokenDetail{
+			InputTokens: input, OutputTokens: output, ReasoningTokens: reasoning,
+			CachedTokens: cached, CacheReadTokens: read, CacheCreationTokens: write,
+			CacheCreation1hTokens:  min(firstInt(node, "cache_creation.ephemeral_1h_input_tokens"), write),
+			CacheCreation12hTokens: min(firstInt(node, "input_tokens_details.cache_write_tokens_details.ttl_12h_tokens", "prompt_tokens_details.cache_write_tokens_details.ttl_12h_tokens"), write),
+			ImageInputTokens:       firstInt(node, "input_tokens_details.image_tokens", "prompt_tokens_details.image_tokens"),
+			CachedImageTokens:      firstInt(node, "input_tokens_details.cached_tokens_details.image_tokens", "prompt_tokens_details.cached_tokens_details.image_tokens"),
+			TotalTokens:            firstInt(node, "total_tokens", "totalTokenCount"),
+		}
 	}
 	return TokenDetail{}
 }
@@ -227,6 +232,9 @@ func mergeTokenDetail(dst *TokenDetail, candidate TokenDetail) {
 	if candidate.CacheCreation1hTokens > dst.CacheCreation1hTokens {
 		dst.CacheCreation1hTokens = candidate.CacheCreation1hTokens
 	}
+	dst.CacheCreation12hTokens = max(dst.CacheCreation12hTokens, candidate.CacheCreation12hTokens)
+	dst.ImageInputTokens = max(dst.ImageInputTokens, candidate.ImageInputTokens)
+	dst.CachedImageTokens = max(dst.CachedImageTokens, candidate.CachedImageTokens)
 	if candidate.TotalTokens > dst.TotalTokens {
 		dst.TotalTokens = candidate.TotalTokens
 	}
